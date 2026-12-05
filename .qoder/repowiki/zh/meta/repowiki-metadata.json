@@ -1,0 +1,1077 @@
+{
+  "wiki_repo": {
+    "id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+    "name": "keyfreq",
+    "progress_status": "completed",
+    "wiki_present_status": "COMPLETED",
+    "recovery_checkpoint": "wiki_generation_completed",
+    "last_commit_id": "86644dbf66d90cc07b261462a48e1c32d5ae8c87",
+    "last_commit_update": "2026-12-05T05:01:32Z",
+    "gmt_create": "2026-12-05T05:01:32Z",
+    "gmt_modified": "2026-12-05T05:01:32Z",
+    "extend_info": "{\"language\":\"zh\",\"active\":true,\"branch\":\"master\"}"
+  },
+  "wiki_catalogs": [
+    {
+      "id": "30168178-39d1-4a56-9f9a-e100d3d48616",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "Canvas 键盘布局与绘制引擎",
+      "description": "feature-interactive-keyboard-heatmap-canvas",
+      "prompt": "聚焦前端渲染层中 Canvas 的布局常量与绘制引擎。详细说明 LAYOUT 数组的元素结构（name、x、y、width、height），说明每行键位（ESC/F1-F12、`~`/!1、TAB/q-w-e-...、CAPSLOCK/a-s-...、shift/z-x-...、G-C-M-CMD/空格）如何以「单位矩阵」描述 Apple 键盘布局；说明 KEY_LABEL 映射表把逻辑名（ESC/TAB/CAPSLOCK/RET/S/SPC/C/M/G/left/up/down/right 等）转换为实际打印字符（如 \\u21a9、\\u2325、\\u21e7 等）。解释 U=34、GAP=2、RADIUS=6 以及 `roundRect`、`fitFont`、`drawKeyLabel` 如何协作完成圆角键帽、阴影、高亮边框、双图例键（冒号/分号）的文字排版（`keycapFor` 与 NAMED_KEYCAP 对 <return>/<left> 等 named key 的处理）。说明设备像素比适配流程：读取 devicePixelRatio → canvas.width/height × dpr → setTransform(dpr,0,0,dpr,0,0) → CSS 尺寸不变，给出为什么这样写能保证 1px 线条在 Retina 上不模糊。说明 `draw(canvas, bag, scaleMode, focus, related)` 的整体绘制管线：遍历 LAYOUT 累加 bag[name] → applyScale(value,max,mode) 按 linear/sqrt/log 计算 t → heatRGB(t) 生成「中性白→红」渐变的三色值 → muted/hot/isFocus/relatedHere 四类状态控制填充色、描边色、阴影与标签色 → 收集 keyBoxes 用于 hit-test。说明 `applyScale` 三种模式的数学公式与适用场景，以及 legend 条（120 段 heatRGB 竖条 + max/0/total presses 标注）的绘制逻辑。同时给出故障排查：热图空白（bag 全为 0 时直接返回 `{max:0,total:0}`）、颜色异常（heatRGB 边界钳制 Math.max(0,Math.min(1,t))、scaleMode 非预期取值回退到 linear）、移动端缩放错位（dpr 未设置导致 Canvas 内部分辨率与 CSS 不一致）。",
+      "progress_status": "completed",
+      "dependent_files": "script.js,style.css",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "layer_level": 1,
+      "kk_dependent_files": [
+        "script.js",
+        "style.css"
+      ]
+    },
+    {
+      "id": "5ffb1742-61ea-4336-915d-0896b0c8079b",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "增量就地补丁算法",
+      "description": "feature-in-place-patch-algorithm",
+      "prompt": "围绕 keyfreq--merge-in-place、keyfreq--scan-entries、keyfreq--counter-span、keyfreq--writable-table 深入讲解增量就地写盘（in-place patch）的完整算法链路。说明 delta buffer（pending，格式为 (major-mode . command) -> count）如何被映射到已持久化文件中：先通过 keyfreq--scan-entries 流式遍历整个文件，用 read 逐个读取 sexp，对合法条目 `(mode . cmd) -> integer` 收集到 `seen`，同时借助 keyfreq--counter-span 在行尾定位计数器数字区间并建立 `index`；随后将 pending 中的每一项与 index/seen 对比，分三类处理——（1）count 可定位则把旧值读出相加，差值非零时记入 updates 列表；（2）存在但未找到 span 则直接抛错触发回退；（3）完全不存在则推入 additions 列表作为新行追加。详细说明更新的顺序要求：updates 必须按起始位置从后向前排序再原地替换，以保证之前的 span 仍然有效；additions 必须按 prin1 字符串序排序后再插入到最后一个 ')' 之前，确保稳定次序与「每命令一行」的可读格式。给出关键 code snippet 说明 keyfreq--write-file 中临时文件 + rename 的原子写入实现，以及 Windows 下 rename 失败时的 fallback 行为。结合测试用例（test/keyfreq-tests.el）阐述断言语义：git diff --numstat 期望的 insertions/deletions 行数匹配、原条目顺序保留、无重复键、关闭括号独立成行等。最后补充性能提示：只改变更动行，避免全量重建；对大表应利用定时器合并 write，减少多次 patch 带来的额外 I/O。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "layer_level": 1,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "76cfcd7b-36da-4bf8-ac29-a5a6540916aa",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "Canvas 布局与数据消费",
+      "description": "canvas-layout-data-consumption",
+      "prompt": "深入讲解 `script.js` 中键盘热力图的布局数据模型与数据消费流程，这是前端渲染的基石。需要覆盖以下内容：\n\n1. **`LAYOUT` 数据结构**：逐行说明键位常量数组的字段语义（`name` 多键名映射、`x/y/width/height` 以 unit 为单位的相对坐标），解释 `U = 34` 单位换算、`GAP = 2` 键帽间距、`RADIUS = 6` 圆角半径的作用；说明为什么使用相对坐标而非绝对像素值，以及新增一个键位或调整键盘形状时必须同步修改的位置。\n\n2. **`KEY_LABEL` 标注映射表**：说明 `ESC`、`RET`、`SPC`、`CMD`、`R_CMD`、方向键等为何需要符号替换（如 `\\u2191`、`\\u2325`），并给出新增特殊按键显示时的接入方式。\n\n3. **Emacs 注入数据的消费链路**：从 HTML 中的 `<section data-mode=\"...\">` 出发，说明 `readTable(section)` 如何解析 `td[data-count]` 单元格、`readTables()` 如何批量构建 `counts` 与 `catalog`、`parseKeyAttr(cell.getAttribute('data-keys'))` 如何同时兼容新版 JSON 数组与旧版管道分隔文本，以及 `bagFrom(pairs, resolve)` 如何将 command→count 聚合到键帽上，包括 `info.keys` 短按键分支与 fallback 的 `firstBinding(info.text)` 分支的区别。\n\n4. **周期数据加载**：说明 `loadHistory()` 如何解析 `#keyfreq-data` 节点中的 `periods` / `periodIndex` / `names` / `rows` / `keyRows`，`bagFor(modeId, period)` 如何在 `now` 与历史周期之间分派，以及 `buildPeriodKeys()` 与 `periodKeyStore()` 如何实现每周期短按键缓存。\n\n5. **热图渲染主流程 `draw(canvas, bag, scaleMode, focus, related)`**：逐步拆解 DPR 计算（`window.devicePixelRatio`）、画布尺寸确定、`applyScale(value, max, mode)` 的 linear/sqrt/log 三种缩放、`heatRGB(t)` 单色渐变（白底→红）的生成、阴影与边框绘制、图例栏绘制，以及返回 `{max, total}` 供外部刷新使用的约定。\n\n6. **性能要点**：强调 `keyBoxes` 命中测试矩形只在上次 draw 时重建、`FAMILY` 字体族常量复用、`fitFont()` 的逐号回退法只在 label 过宽时触发、`mapsToKey()` 的线性查找代价与键位表规模的关系。\n\n7. **二次开发建议**：给出「在 `LAYOUT` 中插入一行新键位」的完整示例、调整 `heatRGB` 配色区间（例如加入绿色低值通道）的注意事项、以及适配更高 DPI 屏幕时 `U`/`GAP`/`RADIUS` 的联动调整原则。\n\n请结合代码原文给出具体行范围与调用关系图，让初学者能顺着手册一步步找到数据源，也让高级开发者可以直接定位修改点。",
+      "progress_status": "completed",
+      "dependent_files": "script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "layer_level": 1,
+      "kk_dependent_files": [
+        "script.js"
+      ]
+    },
+    {
+      "id": "9f98ca8e-e80d-4772-97c7-fd262f258c58",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "侧文件写入与归档机制",
+      "description": "feature-key-sequence-side-file",
+      "prompt": "详述按键序列记录的**后端写入路径**。解释以下要点：1）触发时机——`pre-command-hook` 中通过 `this-command-keys`（配合 `keyseq` 或 `event` 读取）在命令启动时刻捕获本次命令的原始按键序列，并记录到内存中的 `keyfreq-key-table`；2）side file 格式——三元组 `(mode cmd key) -> count` 的文本表示，一行一条键值对，如何序列化/反序列化以及如何与主统计表 `keyfreq-table` 并存于同一目录；3）持久化流程——与普通统计共享保存编排（save-orchestrator → lock → daily `.log` + `.keys` 档案），说明侧文件如何增量就地 patch、如何处理损坏回退；4）分层归档——侧文件同样按 day → month → year 分层写入 `<keyfreq-folder>/<keyfreq-days>/DATE.keys`，并参与 rollup 汇总；5）编码处理——通过 `keyfreq-coding-system` 探测写入编码，避免中文/多字节 keyseq 乱码。需给出侧文件片段示例，并说明与 README 数据流图的关系，以及常见问题（如 side file 缺失、编码错误、大缓冲区写放大）及其解法。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "layer_level": 1,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "f27f8ec0-405b-4ce2-a7d5-0e241470c6d8",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "项目概览",
+      "description": "project-overview",
+      "prompt": "为 keyfreq（基于 Emacs Lisp 的键盘使用频率统计插件）撰写项目概览。说明其定位：统计 Emacs 命令调用频率、持久化到本地磁盘并以自包含 HTML 报告展示交互式键盘热力图；对比上游版本在保存（原地 patch vs 全量重写）、统计表结构（每模式一个 Canvas vs 单交互 Canvas）、快捷键解析（global-map vs 按 mode 解析）、按键记录方式（事后解析 vs this-command-keys 侧文件）、时间粒度（仅累计 vs 今天/7天/30天/每年）等方面的差异。给出目标受众（希望了解 Emacs 使用习惯的中高级用户、需要可 diff 且体积小统计数据的开发者），并列出安装与首次运行的最小路径：`require 'keyfreq`、`(keyfreq-mode 1)`、`(keyfreq-autosave-mode 1)`、`(setq keyfreq-folder \"...\")`、`M-x keyfreq-html-v2`。提供五阶段数据流总览图（Capture → Buffer → Trigger → Persist → Serve），并说明各文档章节之间的对应关系。",
+      "progress_status": "completed",
+      "dependent_files": "README.md,keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "kk_dependent_files": [
+        "README.md",
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "1d65fef2-e041-4fea-96e4-a645a04eede6",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "原子写入与损坏回退",
+      "description": "feature-atomic-write-and-corruption-recovery",
+      "prompt": "围绕 keyfreq--write-file、keyfreq--save-full、keyfreq--write-rollup、keyfreq--save-locked 与 keyfreq--corrupt-backup 体系，讲解原子写协议与损坏回退机制。首先说明 keyfreq--write-file 的实现：读取目标文件 modes，创建目录下的 `.keyfreq-*.tmp` 临时文件，写入完成后调用 rename-file 原子覆盖；Windows 上 rename 若抛错则退化为直接 write-region 到目标并删除临时文件；unwind-protect 保证任何异常都会清理残留 tmp。接着讲解 keyfreq--save-full 的“整盘重建”路径：复制 table → keyfreq-table-load 合并磁盘数据 → reverse(keyfreq-list merged 'no-sort) 恢复稳定顺序 → prin1 输出 → keyfreq--write-file；强调这里返回的是纯字符串而非修改 table，因此一次失败后可安全重试。然后讲 keyfreq--write-rollup 的策略分支：当 keyfreq-incremental-save 打开、target 文件存在且 size > 0 时走 merge-in-place，否则走 save-full；捕获 error 后打印 “in-place save failed(...)” 并降级到 save-full，第二次失败才报 “cannot save”。再说明 keyfreq--save-locked 的写入编排：rollup rebuild → compaction（仅每日尝试一次）→ 优先写入当天 daily archive（authoritative）→ keyfreq--save-keys → rollup → 仅在存档成功或 rollup 成功时才 clrhash table，否则保留 delta 等待下次 autosave 并重试，同时在 rollup 失败时设置 keyfreq--rollup-dirty 标记以便下次 save 重新重建。详述损坏判定规则：keyfreq--scan-entries 在遇到非 list、未以 ')' 结尾或 read 报错时抛错；keyfreq--corrupt-backup 用于记录上次加载失败时生成的 `.corrupt-<timestamp>` 备份文件名，供重置/消息提示使用。给出多实例场景下的锁释放与超时行为（keyfreq-lock-retries、keyfreq-table-save 的轮询等待），说明 50 × 0.1s 的上限如何避免 Emacs 退出挂死。提供故障排查清单：计数漂移（检查 updates 排序）、行号错位（counter-span 未能定位）、编码不一致（keyfreq-coding-system 与 detected 选择逻辑）、频繁重建（delta 始终为空或 target 大小仍为 0）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "layer_level": 1,
+      "order": 1,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "3cdb0ebc-6f86-4252-bd5b-56ac1e658b69",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "快速开始",
+      "description": "quick-start",
+      "prompt": "编写 keyfreq 的快速入门指南，面向首次接触该插件的新手。依次说明：1) 前置依赖（cl-lib ≥ 0.5、Emacs `json` 模块、浏览器支持 Canvas / `prefers-color-scheme` / `devicePixelRatio`）；2) 手动安装：下载仓库到目录、加入 load-path、`(require 'keyfreq)`、开启 `keyfreq-mode` 和 `keyfreq-autosave-mode`、设置 `keyfreq-folder` 指向当前仓库根目录；3) 通过 use-package + quelpa 安装并绑定 `C-c k` 到 `keyfreq-html-v2`；4) 第一次运行：编辑几天后执行 `M-x keyfreq-show` 查看文本列表，再执行 `M-x keyfreq-html-v2` 生成并自动打开 HTML 报告；5) 基本解读：Mode / Scale / Period 三个菜单的作用，悬浮显示 key、次数与占比，点击高亮键位并过滤表格；6) 常见问题速查：未命中键比例偏高、ESC 无前缀、子进程（vterm/ansi-term）与其他应用按键无法记录。每个步骤给出可直接粘贴的 Elisp 代码块与预期输出截图描述。",
+      "progress_status": "completed",
+      "dependent_files": "README.md,keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 1,
+      "kk_dependent_files": [
+        "README.md",
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "4c4c30b4-420d-4831-8f28-3c98281b0035",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "状态机与交互事件",
+      "description": "state-machine-interaction",
+      "prompt": "系统讲解交互式键盘热力图的状态机设计与事件处理机制，重点回答「用户切换 Mode/Scale/Period 后视图如何增量更新」。需要覆盖：\n\n1. **UI 状态的内部表示**：梳理 `mode`、`scaleMode`（linear/sqrt/log）、`period`、`focus`（当前聚焦键）、`related`、`sortColumn` / `sortDir`、`scope` 等状态字段的声明位置与含义，说明 `history` 全局对象与 `catalog`、`counts` 的职责边界——哪些是静态目录数据、哪些是可变 UI 状态。\n\n2. **菜单控件的数据绑定**：说明 `select` 下拉框的 Mode 列表、Scale 选项、Period 时间窗口是如何由后端注入的 `data-periods` / `data-scales` / `data-modes` 初始化，以及 `onChange` 回调如何把选择写入状态字段并触发布局重算。\n\n3. **状态转移与渲染调度**：给出状态变化的典型路径：`setPeriod(period)` → 重新调用 `bagFor(modeId, period)` → 得到新 `bag` → 调用 `draw(canvas, bag, scaleMode, focus, related)` → 通过返回的 `{max, total}` 刷新图例；以及 `setFocus(key)` / `clearFocus()` 如何通过 `focus` 与 `related` 两个参数实现「聚焦高亮 + 关联键弱显」的效果。说明为什么焦点变更只做 draw 而不调用 `readTables()`。\n\n4. **悬浮提示与点击热区**：说明 `keyBoxes` 命中检测算法（点乘矩形边界）、鼠标进入/离开时 `key-tip` 气泡的定位与内容拼接（command 文本 + count + percentage share）、以及点击键帽到 `focus` 状态更新的完整链路与取消聚焦的方式（再次点击同一键或 Escape）。\n\n5. **表格排序状态**：说明 `th button.sort` 上的 `aria-sort` 属性更新、ascending/descending 图标伪元素填充、以及排序结果如何反向驱动行可见性（`tbody tr[hidden]`）。\n\n6. **防抖与最小开销策略**：分析输入过滤（`.skipbar input`）、按钮 hover 样式切换、避免对未改动部分的 DOM 操作等优化手法；指出当前实现的潜在瓶颈（`draw()` 每次都遍历全部 LAYOUT 重绘整张图）及未来可引入的增量渲染方案。\n\n7. **二次开发建议**：给出「新增一个 UI 控制项（例如新的 Scale 模式）需要改动的代码清单」、添加自定义快捷键响应器的接入点、以及排查「状态变更后视图未刷新」问题的检查步骤。\n\n请给出状态流转时序图与关键回调函数的签名说明。",
+      "progress_status": "completed",
+      "dependent_files": "script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "layer_level": 1,
+      "order": 1,
+      "kk_dependent_files": [
+        "script.js"
+      ]
+    },
+    {
+      "id": "76f15caa-4360-495d-9e5a-998038974553",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "报告侧回退策略与热图融合",
+      "description": "feature-key-sequence-report-fallback",
+      "prompt": "详述按键序列记录在**报告输出端**的回退与热图融合方案。解释：1）HTML 报告生成时如何同时载入主统计表与 `<keyfreq-file>.keys` 侧文件，并以 Mode × Command 为维度合并计数；2）回退策略——当主统计表未命中某个 key 时，是否允许从 `.keys` 侧文件的短按键统计中补充；说明哪些场景下会触发回退（例如提示词 `read-*` 只记录 key 未关联命令），以及未命中键比例过高时的降级表现；3）Canvas 热图如何将解析出的字符填入键帽位置，并让热力颜色与频率成映射；4）Period（时期）筛选如何同时作用于两表，Scale 选择如何影响着色阈值；5）`script.js` 侧如何接收 Emacs 注入的 mode/key 列表并在 Canvas 上渲染。需给出关键函数名（如 HTML 内联脚本注入逻辑、JS 中读取 `prefers-color-scheme`/`devicePixelRatio`）及典型输出片段，并提示常见问题（热图空白、键位错位、不同模式间计数串扰）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "layer_level": 1,
+      "order": 1,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "script.js"
+      ]
+    },
+    {
+      "id": "da7b65db-3f4b-4ba0-a1ad-25e65010617a",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "菜单状态机与交互事件处理",
+      "description": "feature-interactive-keyboard-heatmap-interaction",
+      "prompt": "聚焦交互式热力图的三类用户输入及其状态机：Mode 选择器、Scale 切换、Period 时间窗口，以及 hover / click 事件与表格的联动过滤。说明 HTML 报告的结构约定——每个 major-mode 对应一个 `section[data-mode=...]`，内含 `<canvas>` 与 `<table>`，快捷键以 `<code data-count=\"N\">C-n, &lt;down&gt;</code>` 形式存储，从而避免用 mode 名构建 CSS 选择器。详细描述 `readTables()` 如何从所有 section 构建 `counts[id]` 与 `catalog[id]` 两个字典，并解析 `data-keys`（优先 JSON 配对数组 `[string, integer]`）作为旧版 pipe-delimited `key:value|key:value` 的降级兼容策略。说明 `shortcutKeys(binding)` → `parseChord` → `MODIFIER_KEYCAP` → `keycapFor` 的完整解析链，重点解释 `s-`（Super/Command）不能与字母 s 混淆、`/^([CMSsHA])-/` 前缀递归匹配、大写字母自动插入 S（Shift）语义、`mouse` 绑定直接返回空数组、`PSEUDO` 正则排除 menu-bar/tool-bar/mouse/wheel。说明 `firstBinding` 如何在一条命令的多绑定（如 next-line 同时绑定 C-n 和 <down>）中只取首个真实按键，避免计数被重复放大。描述 `focusKey`（点击选中的键名，默认 null）与 `selectedPeriod` 全局状态如何驱动 `renderAll()` 重绘：`draw(canvas, counts[mode], scaleMode, focusKey ? selectedKeys : null, relatedMap)`，其中 `related` 来自解析出的同命令其它绑定集合。说明 `canvas.addEventListener(\"click\")` 通过 `keyBoxes` 做 hit-test 定位目标键帽、更新 `focusKey`、同步切换选中行的背景色、并把相关键以 chip 形式显示（`chip.title = related + \" related keys; click to clear\"`），点击 chip 或空白处清除 focus。说明鼠标悬停 tooltip 的弹出位置计算（相对于 canvas.getBoundingClientRect()）与内容来源（key.name、value、share 占比）。说明 `selectedPeriod` 对 counts 的筛选语义（today / last 7 days / last 30 days / yearly）以及当前报告版本中该筛选器的数据落点。最后给出故障排查：热图空白（未启用 `keyfreq-record-keys` 时 `.keys` 侧文件缺失，走 backfill 统计但无按键级数据）、颜色异常（scaleMode 传入非 string、log 模式对 max=0 的除零保护）、菜单不响应（CSS `#heatmap` 与 `.heatmap-wrap` 的定位/层级与 `#frequencies*` 表格的 `position: fixed; top: 60px` 冲突）、移动端缩放错位（固定 skip bar 高度 60px 与 `scroll-margin-top: 76px` 需一致、触摸点击 hit-test 坐标偏移）。",
+      "progress_status": "completed",
+      "dependent_files": "script.js,style.css,README.md",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "layer_level": 1,
+      "order": 1,
+      "kk_dependent_files": [
+        "script.js",
+        "style.css",
+        "README.md"
+      ]
+    },
+    {
+      "id": "015500e0-7370-4516-a74c-a3851837ed05",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "短按键解析与排序规则",
+      "description": "feature-key-sequence-short-keys-sorting",
+      "prompt": "详述**短按键（short key）解析与排序**的实现。解释：1）短按键的定义——由 `this-command-keys` 获取到的按键序列中，按模式（major-mode）独立统计的字符级出现次数，区别于命令级频率；2）解析流程——如何在每模式下遍历 `keymap` / `local-global-map`，把不可打印字符（ESC、C-g 等）过滤掉，仅保留可显示字符作为热力图的“字符标签”；3）排序规则——字符频次从高到低排列后，如何在 HTML/CSS 中以表格形式呈现，并按 Period/Scale 重新排序；4）与前端排序的一致性——`script.js` 在浏览器端如何基于相同排序逻辑对列进行排序，保证两端结果一致；5）配置项影响——`keyfreq-excluded-commands` / `keyfreq-excluded-regexp` 如何影响按键序列采集与排序输出。需提供排序前后的对比示例、涉及的 Elisp 与 JS 函数签名，以及常见问题（ESC 无前缀导致的空项、不同编辑器/终端的修饰键差异、排序不一致）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "layer_level": 1,
+      "order": 2,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "script.js"
+      ]
+    },
+    {
+      "id": "52b72bb3-7082-4021-8f27-bc1187366dd8",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "样式与主题适配",
+      "description": "styling-theme-adaptation",
+      "prompt": "全面梳理 `style.css` 的组织结构与设计决策，指导使用者按需定制热力图的外观与行为。需要覆盖：\n\n1. **文件组织与变量体系**：按顺序解析样式块——全局 reset（`box-sizing: border-box`）、`body` 字体与默认色、`.content` 单列约束与 `max-width: 1180px`、`h1` / `.summary` / `h2` 的标题视觉层、`.card` 卡片容器及其 shadow/border-radius 组合、`.status` / `.controls` 的 flex 布局、`.heatmap-wrap` / `#heatmap` 的 Canvas 自适应、`.key-tip` / `.hint` 的工具提示、`.focus-chip` 的聚焦态胶囊。\n\n2. **表格样式工程化要点**：说明 `table-layout: fixed` 与按 `nth-child(1..4)` 定位列的取舍——为什么生成标记尽量小、为什么第 1、2 列右对齐并使用 `tabular-nums`、第 3 列等宽字体、第 4 列 `white-space: pre-wrap` 解决快捷键折行问题；`.empty` 空态占位的侧边线配色。\n\n3. **热力图配色系统**：列出 CSS 中与颜色相关的所有变量式写法，说明浅色背景（`#eceef1`）与深色背景（`#26262a`）、描边（`rgba(0,0,0,.10)` / `rgba(255,255,255,.10)`）、阴影、文字色的配对关系，并明确 `draw()` 函数中 `heatRGB` 输出的 RGB 三元组由 JS 直接写入 canvas，CSS 只负责卡片、图例、工具提示的底色，二者职责不重叠。\n\n4. **深色模式适配**：逐项说明 `@media (prefers-color-scheme: dark)` 媒体查询内覆盖的选择器集合（`.card`、`.controls select`、`table td/th`、`.summary/.hint/.scope`、`.focus-chip`、排序按钮 hover/focus），以及 JS 侧 `window.matchMedia('(prefers-color-scheme: dark)')` 的运行时检测如何与之保持一致。强调若新增一处颜色引用，必须在两处同时补齐的原则。\n\n5. **响应式断点**：解析 `@media (max-width: 900px)` 下的改动：`.content` padding 收缩、表格字号降级、`.skipbar` 从固定顶栏变为静态 `flex-wrap: nowrap` 内联排版、`input` 的 `flex: 1 1 auto` 弹性拉伸、`h2 scroll-margin-top` 回归默认值。\n\n6. **打印适配**：说明 `@media print` 下隐藏 `.skipbar`、清空 `margin/padding`、`break-inside/after` 分页控制、去除斑马纹与 hover 背景、`canvas max-width` 裁剪等规则的目的与注意事项。\n\n7. **无障碍与可访问性**：说明 `:focus-visible` 的 2px 红色外延、`aria-invalid` 输入错误态、`th[aria-sort]` 排序状态、`:focus-visible` 与深色模式的叠加效果。\n\n8. **二次开发建议**：给出「更换品牌主色调」（`#b00000` / `#cb0000`）时需要修改的全部类名列表、新增一个 CSS 变量统一管理的方案，以及如何验证深色模式与窄屏下的视觉正确性。",
+      "progress_status": "completed",
+      "dependent_files": "style.css",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "parent_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "layer_level": 1,
+      "order": 2,
+      "kk_dependent_files": [
+        "style.css"
+      ]
+    },
+    {
+      "id": "550f1354-b962-48d8-9bc3-586ed006968b",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "技术栈与依赖",
+      "description": "tech-stack-and-dependencies",
+      "prompt": "整理 keyfreq 的技术栈与依赖声明，便于二次开发者和集成者评估兼容性。分 Emacs 端与前端两部分：Emacs 端要求 `cl-lib` ≥ 0.5、内置 `json` 模块；使用 `pre-command-hook`、`advice`、Hash Table、`with-temp-buffer`、`run-at-time`、`kill-emacs-hook`、`defcustom`、`pid-lock` 等机制；前端运行时依赖浏览器 Canvas API、`prefers-color-scheme` 媒体查询、`devicePixelRatio`，不需要网络请求与 git。说明 keyfreq-folder 如何被 `keyfreq-folder` 定制变量消费以定位 script.js 与 style.css，并在报告中以 `<script>` / `<link>` 内联嵌入。列出版本兼容矩阵（Emacs 版本、cl-json、浏览器类型）与已知限制（JavaScript 必须启用才能看热图与单表视图）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,script.js,style.css",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 2,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "script.js",
+        "style.css"
+      ]
+    },
+    {
+      "id": "389ceb4a-2632-432a-b0bd-4dd98487f409",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "目录结构与文件职责",
+      "description": "directory-structure-and-files",
+      "prompt": "逐文件说明 keyfreq 仓库的职责与协作关系：`keyfreq.el`（核心源码，采集/存档/压缩/持久化/报告入口，约 2400 行）；`script.js`（前端渲染器，Canvas 键盘热力图、Mode/Scale/Period 菜单、短按键解析排序）；`style.css`（报表样式，排版、热力图配色、响应式布局）；`assets/`（静态资源占位，README 引用的图片）；`test/keyfreq-tests.el`（增量持久化单元测试套件）；`test/keyfreq-html-tests.el`（HTML 报告片段断言）；`.gitignore`（忽略 `*~`、`*.elc`、`#*#`、`.#*`、`.DS_Store`、`.workbuddy`）。给出文件间依赖图（`test/*` → `keyfreq.el` → `cl-lib`/`json`/`script.js`/`style.css`/`assets/`），以及各文件在编译/发布流程中的角色。",
+      "progress_status": "completed",
+      "dependent_files": ".gitignore,README.md,keyfreq.el,script.js,style.css",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 3,
+      "kk_dependent_files": [
+        ".gitignore",
+        "README.md",
+        "keyfreq.el",
+        "script.js",
+        "style.css"
+      ]
+    },
+    {
+      "id": "aaa316bc-089e-44d7-9546-c330a173e057",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "配置参考",
+      "description": "configuration-reference",
+      "prompt": "完整梳理 `keyfreq` 定制组（`defcustom`）的全部选项，逐项说明名称、默认值、类型与用途。包括：`keyfreq-excluded-commands`（排除的命令列表，含 `self-insert-command`、`mwheel-scroll` 示例）、`keyfreq-excluded-regexp`（正则匹配要排除的命令名）、`keyfreq-record-keys`（是否记录实际按键序列到 `.keys` 侧文件）、`keyfreq-record-prompts`（是否 advice `read-event/read-char/read-key` 统计提示词按键，计入伪命令 `keyfreq-prompt`）、`keyfreq-coding-system`（编码探测策略）、`keyfreq-folder`（存放 script.js/style.css 的目录，由 `keyfreq-folder` 定制变量驱动）、`keyfreq-days` / `keyfreq-daily-directory`（归档目录位置）、`keyfreq-daily-retention`（天数阈值，至少为 30，否则 Last 30 days 会丢失日档案）、`keyfreq-monthly-retention`（月度归档折叠阈值）、`keyfreq-lock-retries`（PID 锁等待重试次数，单位为十分之一秒）。每个条目给出 `M-x customize-variable` 或 Elisp 赋值写法及效果说明。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 4,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "8d03ca1b-3ba3-48d8-babd-86b4c0138677",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 命令频率追踪与采样",
+      "description": "feature-command-frequency-tracking",
+      "prompt": "深入讲解命令频率追踪的实现与运行机制。说明两个采集入口：`pre-command-hook`（命令循环内的命令）与 `read-*` 函数上的 `advice`（命令外部读取的按键），解释为何两者计数时机与过滤时机不同（命令计数器在记录时过滤、按键计数器在 save 时过滤），这是让两个文件保持一致的关键设计。详述 `keyfreq-match-p` 对 `keyfreq-excluded-commands` 与 `keyfreq-excluded-regexp` 的匹配逻辑，以及 `keyfreq--last-keys` 配对 `real-last-command` 所形成的「一步滞后」相位差——按键属于上一条已完成的命令。说明内存 delta 缓冲 `keyfreq-table`（`(major-mode . command) -> count`）与 `keyfreq-key-table`（`(mode cmd key) -> count`）的数据模型、更新语义与清除时机。给出钩子注册点、过滤回调修改点与常见扩展姿势（新增排除规则、添加自定义命令别名）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 5,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 按键序列记录",
+      "description": "feature-key-sequence-recording",
+      "prompt": "详述按键序列记录的完整方案。说明如何通过 `this-command-keys` 在命令启动时刻捕获真实按键，写入 side file `<keyfreq-file>.keys`，格式为三元组 `(mode cmd key) -> count` 一行一条，并与主统计表并存、可单独归档为 `<keyfreq-days>/DATE.keys`。解释报告侧的回退策略：有 r",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 6,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "script.js"
+      ]
+    },
+    {
+      "id": "1a6f8744-7376-4b37-9e42-31d38b64c659",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 提示词键入计数",
+      "description": "feature-prompt-typing-counter",
+      "prompt": "讲解 `keyfreq-record-prompts` 机制：通过 `advice` 包装 `read-event`/`read-char`/`read-key`，将提示词（如 `query-replace` 的替换串输入）的每次按键累加到 `keyfreq-key-table` 中，并以伪命令名 `keyfreq-prompt` 作为键区分来源。说明它与命令计数器在“过滤时机”上的差异（按键计数延后至 save 时才做 exclude 判断），因此需要额外把 `keyfreq-prompt` 加入 `keyfreq-excluded-commands` 才能关闭。给出调试手段：打开 `keyfreq-debug` 观察 advice 触发，临时关闭 `keyfreq-record-prompts` 验证计数变化。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 7,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 增量持久化与原子写",
+      "description": "feature-persistency-and-in-place-patch",
+      "prompt": "剖析增量就地写盘的实现：delta buffer 触发后，打开当天 `.log` 与 rollup `keyfreq-file`，以流式遍历逐行比对并原位更新行数/字段（in-place patch），避免重建整个文件。详述原子写+损坏回退协议：先写临时文件，写入完成后 rename 覆盖原文件；若读到的卷头不一致则视为损坏，退回 `KEYFREQ-DIR/<filename>.old` 备份，并重新从 archive 重建。说明损坏判定规则、`keyfreq--save-to-archive` 与 `keyfreq--save` 的分工，以及 `test/keyfreq-tests.el` 中对补丁前后 hash 一致性的断言语义。给出调优建议：大表场景下避免频繁 save、利用定时器合并写。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,test/keyfreq-tests.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 8,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "test/keyfreq-tests.el"
+      ]
+    },
+    {
+      "id": "24dc18b2-b345-43ad-bac0-2abcde17aee9",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 分层归档与压缩",
+      "description": "feature-archiving-and-compression",
+      "prompt": "说明分层归档的日期维度与命名约定：`keyfreq-days` 指定年/月两级目录前缀（形如 `yyyy/mm/DD.log`），每日 `.log` 之外还有 `DD.keys` 侧文件；`keyfreq-daily-retention` 为天数阈值（≥30 才保证 Last 30 days 可见），超出阈值的日档被归档进当月目录；`keyfreq-monthly-retention` 决定月度档案何时折叠。讲解 `keyfreq-compact-archives` 的压缩流程：扫描目录、按日期分类、写入 archive tarball 并清理过期文件。列出归档目录结构树与典型文件清单（`YYYY/MM/DD.log`、`YYYY/MM/DD.keys`、`YYYY/MM/archive.tar.gz`），并说明与 rollup 的关系。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 9,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "ed67e36b-41b0-4c51-9bbf-83ae96b97990",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 文本与 JSON 展示",
+      "description": "feature-text-and-json-display",
+      "prompt": "讲解 `keyfreq-show`（文本列表视图）与 `keyfreq-json`（JSON 导出）两条读取路径。说明 `keyfreq-show` 如何将哈希表展开为 `*frequencies*` 缓冲的文本表格（列顺序：mode、command、count、pct），并按 period 筛选；`keyfreq-json` 的输出 schema（顶层数组元素为 `{\"mode\" ...}` 对象）与向后兼容约定。补充 `keyfreq-list`、`keyfreq-format-list`、`keyfreq-sort-file` 的配合用法，以及 `keyfreq-where-is` 的定位能力。给出实际输出样例与导入下游工具的注意事项（JSON 键顺序不固定）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 10,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "82cfcce3-6511-46b3-b1b5-89744f290887",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — HTML 报告",
+      "description": "feature-html-report",
+      "prompt": "详解 `keyfreq-html-v2` 的报告生成管线：遍历所有 `keyfreq--html-modes` 收集的模式集合，逐个模式拉取表数据，拼装 DOM 片段与 head 元信息，最终以自包含 HTML 输出到当前目录（或指定 output 目录），并通过 `browse-url` 打开。说明 `keyfreq-folder` 如何决定 script.js 与 style.css 的内联路径，内联策略的取舍（离线可读 vs 体积增长），以及 CSS 的排版、热力图配色与响应式布局作用范围。给出扩展点：注入自定义 report section 的方式（修改 `keyfreq--html-modes` 遍历逻辑）、调整输出路径与标题。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,style.css,script.js",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 11,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "style.css",
+        "script.js"
+      ]
+    },
+    {
+      "id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 交互式键盘热力图",
+      "description": "feature-interactive-keyboard-heatmap",
+      "prompt": "深入说明前端交互层的 Mode / Scale / Period 三段式菜单状态机：Mode 选择哪个 major-mode 的表，Scale 控制颜色映射（线性/平方/对数），Period 切换时间窗口（today / last 7 days / last 30 days / yearly）。描述 Canvas 布局常量与 LAYOUT/KEY_LABEL 的定义、设备像素比适配、hover 弹出 key 与占比、点击高亮键位并联动过滤表格的行为细节。说明每个模式的独立表渲染、懒加载与渲染性能考量。给出故障排查：热图空白、颜色异常、移动端缩放错位，以及 `keyfreq-record-keys` 关闭时的回退表现。",
+      "progress_status": "completed",
+      "dependent_files": "script.js,style.css,README.md",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 12,
+      "kk_dependent_files": [
+        "script.js",
+        "style.css",
+        "README.md"
+      ]
+    },
+    {
+      "id": "46c43084-88c7-4962-8ca5-f727bc24ea17",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 短按键解析与排序",
+      "description": "feature-short-key-resolution",
+      "prompt": "讲解短按键（single-key binding）的解析流程：对每条 `(mode cmd key)` 记录，反查对应 mode 的 keymap 得到人类可读的按键组合，过滤不可打印字符（space、newline 等），最终参与热力图显示。说明与全局 map 解析的区别（此处按 mode 精确解析），以及解析失败时的降级策略（回显原始 `key` 字符串）。给出扩展思路：自定义解析规则（新增键符号映射）、在 `keyfreq-excluded-regexp` 中追加解析噪声。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 13,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "c92cd902-9ad4-4278-83fb-34572c4a78e4",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "功能详解 — 维护工具",
+      "description": "feature-maintenance-tools",
+      "prompt": "汇总运维相关的用户级命令：`keyfreq-save-now`（立即触发保存编排）、`keyfreq-rebuild-rollup`（按 archive 重建汇总）、`keyfreq-compact-archives`（归档压缩）、`keyfreq-reset`（清空当前缓存）、`keyfreq-sort-file`（规范化 rollup 文件顺序）。逐一写出函数签名、参数与副作用，说明它们通常在什么场景下手动调用（迁移、修复、释放磁盘空间），以及如何把它们纳入定时任务或 emacs-lsp 的 startup hook。给出操作前后的文件校验手段（比对 `.old` 备份、检查 `.log` 行数）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 14,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "3e3c3743-cdcb-4168-b4c5-52eb9da6341b",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "公共 API 参考",
+      "description": "public-api-reference",
+      "prompt": "以函数为单位的公开接口字典，覆盖所有用户级 Elisp 函数：`keyfreq-mode`、`keyfreq-autosave-mode`、`keyfreq-show`、`keyfreq-html-v2`、`keyfreq-json`、`keyfreq-save-now`、`keyfreq-rebuild-rollup`、`keyfreq-compact-archives`、`keyfreq-reset`、`keyfreq-sort-file`、`keyfreq-list`、`keyfreq-format-list`、`keyfreq-where-is`。每项包含：函数签名、参数列表与默认值、返回值与副作用、典型调用示例、相关配置项与配套命令。说明哪些是 minor mode 开关、哪些是即时执行命令、哪些会读写磁盘。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 15,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "b0f38d08-3a3e-448d-b0ea-efff9dbe2787",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "数据模型与持久化格式",
+      "description": "data-model-and-persistence-formats",
+      "prompt": "完整定义 keyfreq 的数据模型与存储格式：1) 内存 Hash Table 条目 `(major-mode . command) -> count` 与 `(mode cmd key) -> count` 三元组的语义；2) side file `.keys` 的行格式与列分隔约定；3) 每日 `.log` 的表结构（mode、command、count、百分比列）与头部标识；4) rollup `keyfreq-file` 的结构与版本演进；5) 损坏文件 `KEYFREQ-DIR/<filename>.old` 的命名约定。给出每种格式的样本片段，并用表格描述字段、类型、含义与变更历史，说明如何手工 diff 这些数据以审计使用习惯。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 16,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "b7505db9-6af1-4cf7-95d0-fd7586221f71",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "数据流与时序",
+      "description": "dataflow-and-timing-diagrams",
+      "prompt": "以图示加时序说明 keyfreq 的五阶段流水线：Capture（`pre-command-hook` + `read-*` advice）→ Buffer（`keyfreq-table`/`keyfreq-key-table` delta）→ Trigger（600s 定时器 / `kill-emacs-hook` / `keyfreq-save-now`）→ Persist（锁 → 当天 `.log` → `.keys` → rollup）→ Serve（show/html/json 读取）。分三个时序图：采集时序、保存编排、读取路径，标注每个阶段的同步/异步性质、错误分支与幂等性保障。说明与 README 中数据流图的一致性，并指出调试时可打断观察的关键 hook 与函数。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,README.md",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 17,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "README.md"
+      ]
+    },
+    {
+      "id": "ff167df8-dd4e-4674-98e3-2a18f3571f78",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "锁机制与多实例安全",
+      "description": "lock-mechanism-and-multi-instance-safety",
+      "prompt": "解析 PID 文件锁协议：如何获取独占锁、如何检测僵尸锁、`keyfreq-lock-retries` 的重试间隔（单位十分之一秒）与总超时行为、锁释放失败时的回退路径。说明在多 Emacs 实例并发写入场景下的竞态条件与保护措施，以及锁卡住时的定位手法（查看 lock 文件内容与进程存活情况）。给出最佳实践：确保 `kill-emacs-hook` 正常退出以释放锁、必要时手动清理残留锁文件。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 18,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "前端架构（script.js + style.css）",
+      "description": "frontend-architecture",
+      "prompt": "从前置构建角度审视前端实现：Canvas 布局常量、`LAYOUT`/`KEY_LABEL` 数据结构、Mode/Scale/Period 菜单状态机的内部表示与状态转移、事件监听与 DOM 更新的最小开销策略、懒加载与渲染节流。说明 `script.js` 如何消费 Emacs 注入的初始数据（table data、period、scale、layout），以及 style.css 的排版、热力图配色、响应式断点与深色模式（`prefers-color-scheme`）适配。给出二次开发时的修改建议：新增一个 UI 状态的接入点、调整热力图配色区间、适配新设备像素比。",
+      "progress_status": "completed",
+      "dependent_files": "script.js,style.css",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 19,
+      "kk_dependent_files": [
+        "script.js",
+        "style.css"
+      ]
+    },
+    {
+      "id": "a2d38849-6797-4a50-aedf-a59fe5c4a737",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "测试策略",
+      "description": "testing-strategy",
+      "prompt": "说明两个测试套件的定位与运行方式：`test/keyfreq-tests.el` 针对增量原地 patch 的自包含套件（断言补丁前后 hash 一致性、边界 case），`test/keyfreq-html-tests.el` 针对 HTML 报告片段生成的断言。介绍如何以 Emacs 的 ERT 框架运行（`M-x ert-run-tests-interactively` 或 `emacs -batch -l test/keyfreq-tests.el -f ert-runner`），以及如何向套件中添加新的断言语义与模拟环境。强调测试只依赖 `keyfreq.el`，不包含真实浏览器或网络。",
+      "progress_status": "completed",
+      "dependent_files": "test/keyfreq-tests.el,test/keyfreq-html-tests.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 20,
+      "kk_dependent_files": [
+        "test/keyfreq-tests.el",
+        "test/keyfreq-html-tests.el"
+      ]
+    },
+    {
+      "id": "c76520ab-4d31-4ab8-ab42-434c6134c248",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "故障排查",
+      "description": "troubleshooting-guide",
+      "prompt": "汇集常见问题的诊断路径与解决方案：1) 未命中键比例偏高 —— 检查 `keyfreq-excluded-commands` 与 `keyfreq-record-prompts`；2) ESC 无前缀导致的空键 —— 过滤规则与按键解析；3) 子进程（vterm/ansi-term）与其它应用按键无法记录 —— 说明采集范围仅限 Emacs 内部；4) 编码系统问题（非 ASCII 字符乱码）—— 调整 `keyfreq-coding-system`；5) 锁释放卡顿与残留 `.lock` 文件 —— 检查 `kill-emacs-hook` 与进程状态；6) 报告为空 —— 确认 `keyfreq-folder` 与 JS/CSS 内联成功。每项给出复现步骤、观测命令（`keyfreq-show`、查看 `.log` 行数）与解决动作。",
+      "progress_status": "completed",
+      "dependent_files": "README.md,keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 21,
+      "kk_dependent_files": [
+        "README.md",
+        "keyfreq.el"
+      ]
+    },
+    {
+      "id": "b3ff5318-343e-456f-a069-b774042186ff",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "扩展与二次开发",
+      "description": "extension-and-hacking-guide",
+      "prompt": "为二次开发者列出关键扩展点：1) 在 `keyfreq-excluded-commands`/`keyfreq-excluded-regexp` 中添加排除规则；2) 扩展短按键解析以支持自定义键符号映射；3) 注入自定义 report section（修改 `keyfreq--html-modes` 遍历逻辑）；4) 改造布局为数据化方向（将硬编码 LAYOUT/KEY_LABEL 抽为配置表）；5) 在 `pre-command-hook` 与 `advice` 注册处挂接自定义采集逻辑。每项给出代码片段、影响范围与风险评估（如 advice 污染、hook 顺序冲突），并引用相关源代码行。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el,README.md",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 22,
+      "kk_dependent_files": [
+        "keyfreq.el",
+        "README.md"
+      ]
+    },
+    {
+      "id": "9be5d1dc-fb3e-406b-b957-1c3bc2f5c786",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "name": "更新日志与兼容性",
+      "description": "changelog-and-compatibility",
+      "prompt": "汇总 keyfreq 的各版本变更摘要与向上游合并的注意事项：保存策略变更（原地 patch）、统计表结构变化（每模式 Canvas）、快捷键解析方式变化（按 mode）、按键记录方式变化（`.keys` 侧文件）、时间粒度增强（今天/7天/30天/每年）。列出已知兼容性约束（cl-lib ≥ 0.5、内置 json 模块、Canvas 浏览器）与未来演进方向（布局数据化、更细粒度的保留策略）。给出升级时的数据迁移建议与回滚手段（`.old` 备份恢复）。",
+      "progress_status": "completed",
+      "dependent_files": "keyfreq.el",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z",
+      "order": 23,
+      "kk_dependent_files": [
+        "keyfreq.el"
+      ]
+    }
+  ],
+  "wiki_items": [
+    {
+      "id": "30168178-39d1-4a56-9f9a-e100d3d48616",
+      "catalog_id": "30168178-39d1-4a56-9f9a-e100d3d48616",
+      "title": "Canvas 键盘布局与绘制引擎",
+      "description": "feature-interactive-keyboard-heatmap-canvas",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "5ffb1742-61ea-4336-915d-0896b0c8079b",
+      "catalog_id": "5ffb1742-61ea-4336-915d-0896b0c8079b",
+      "title": "增量就地补丁算法",
+      "description": "feature-in-place-patch-algorithm",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "76cfcd7b-36da-4bf8-ac29-a5a6540916aa",
+      "catalog_id": "76cfcd7b-36da-4bf8-ac29-a5a6540916aa",
+      "title": "Canvas 布局与数据消费",
+      "description": "canvas-layout-data-consumption",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "9f98ca8e-e80d-4772-97c7-fd262f258c58",
+      "catalog_id": "9f98ca8e-e80d-4772-97c7-fd262f258c58",
+      "title": "侧文件写入与归档机制",
+      "description": "feature-key-sequence-side-file",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "f27f8ec0-405b-4ce2-a7d5-0e241470c6d8",
+      "catalog_id": "f27f8ec0-405b-4ce2-a7d5-0e241470c6d8",
+      "title": "项目概览",
+      "description": "project-overview",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "1d65fef2-e041-4fea-96e4-a645a04eede6",
+      "catalog_id": "1d65fef2-e041-4fea-96e4-a645a04eede6",
+      "title": "原子写入与损坏回退",
+      "description": "feature-atomic-write-and-corruption-recovery",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "3cdb0ebc-6f86-4252-bd5b-56ac1e658b69",
+      "catalog_id": "3cdb0ebc-6f86-4252-bd5b-56ac1e658b69",
+      "title": "快速开始",
+      "description": "quick-start",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "4c4c30b4-420d-4831-8f28-3c98281b0035",
+      "catalog_id": "4c4c30b4-420d-4831-8f28-3c98281b0035",
+      "title": "状态机与交互事件",
+      "description": "state-machine-interaction",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "76f15caa-4360-495d-9e5a-998038974553",
+      "catalog_id": "76f15caa-4360-495d-9e5a-998038974553",
+      "title": "报告侧回退策略与热图融合",
+      "description": "feature-key-sequence-report-fallback",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "da7b65db-3f4b-4ba0-a1ad-25e65010617a",
+      "catalog_id": "da7b65db-3f4b-4ba0-a1ad-25e65010617a",
+      "title": "菜单状态机与交互事件处理",
+      "description": "feature-interactive-keyboard-heatmap-interaction",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "015500e0-7370-4516-a74c-a3851837ed05",
+      "catalog_id": "015500e0-7370-4516-a74c-a3851837ed05",
+      "title": "短按键解析与排序规则",
+      "description": "feature-key-sequence-short-keys-sorting",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "52b72bb3-7082-4021-8f27-bc1187366dd8",
+      "catalog_id": "52b72bb3-7082-4021-8f27-bc1187366dd8",
+      "title": "样式与主题适配",
+      "description": "styling-theme-adaptation",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "550f1354-b962-48d8-9bc3-586ed006968b",
+      "catalog_id": "550f1354-b962-48d8-9bc3-586ed006968b",
+      "title": "技术栈与依赖",
+      "description": "tech-stack-and-dependencies",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "389ceb4a-2632-432a-b0bd-4dd98487f409",
+      "catalog_id": "389ceb4a-2632-432a-b0bd-4dd98487f409",
+      "title": "目录结构与文件职责",
+      "description": "directory-structure-and-files",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "aaa316bc-089e-44d7-9546-c330a173e057",
+      "catalog_id": "aaa316bc-089e-44d7-9546-c330a173e057",
+      "title": "配置参考",
+      "description": "configuration-reference",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "8d03ca1b-3ba3-48d8-babd-86b4c0138677",
+      "catalog_id": "8d03ca1b-3ba3-48d8-babd-86b4c0138677",
+      "title": "功能详解 — 命令频率追踪与采样",
+      "description": "feature-command-frequency-tracking",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "catalog_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "title": "功能详解 — 按键序列记录",
+      "description": "feature-key-sequence-recording",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "1a6f8744-7376-4b37-9e42-31d38b64c659",
+      "catalog_id": "1a6f8744-7376-4b37-9e42-31d38b64c659",
+      "title": "功能详解 — 提示词键入计数",
+      "description": "feature-prompt-typing-counter",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "catalog_id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "title": "功能详解 — 增量持久化与原子写",
+      "description": "feature-persistency-and-in-place-patch",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "24dc18b2-b345-43ad-bac0-2abcde17aee9",
+      "catalog_id": "24dc18b2-b345-43ad-bac0-2abcde17aee9",
+      "title": "功能详解 — 分层归档与压缩",
+      "description": "feature-archiving-and-compression",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "ed67e36b-41b0-4c51-9bbf-83ae96b97990",
+      "catalog_id": "ed67e36b-41b0-4c51-9bbf-83ae96b97990",
+      "title": "功能详解 — 文本与 JSON 展示",
+      "description": "feature-text-and-json-display",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "82cfcce3-6511-46b3-b1b5-89744f290887",
+      "catalog_id": "82cfcce3-6511-46b3-b1b5-89744f290887",
+      "title": "功能详解 — HTML 报告",
+      "description": "feature-html-report",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "catalog_id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "title": "功能详解 — 交互式键盘热力图",
+      "description": "feature-interactive-keyboard-heatmap",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "46c43084-88c7-4962-8ca5-f727bc24ea17",
+      "catalog_id": "46c43084-88c7-4962-8ca5-f727bc24ea17",
+      "title": "功能详解 — 短按键解析与排序",
+      "description": "feature-short-key-resolution",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "c92cd902-9ad4-4278-83fb-34572c4a78e4",
+      "catalog_id": "c92cd902-9ad4-4278-83fb-34572c4a78e4",
+      "title": "功能详解 — 维护工具",
+      "description": "feature-maintenance-tools",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "3e3c3743-cdcb-4168-b4c5-52eb9da6341b",
+      "catalog_id": "3e3c3743-cdcb-4168-b4c5-52eb9da6341b",
+      "title": "公共 API 参考",
+      "description": "public-api-reference",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "b0f38d08-3a3e-448d-b0ea-efff9dbe2787",
+      "catalog_id": "b0f38d08-3a3e-448d-b0ea-efff9dbe2787",
+      "title": "数据模型与持久化格式",
+      "description": "data-model-and-persistence-formats",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "b7505db9-6af1-4cf7-95d0-fd7586221f71",
+      "catalog_id": "b7505db9-6af1-4cf7-95d0-fd7586221f71",
+      "title": "数据流与时序",
+      "description": "dataflow-and-timing-diagrams",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "ff167df8-dd4e-4674-98e3-2a18f3571f78",
+      "catalog_id": "ff167df8-dd4e-4674-98e3-2a18f3571f78",
+      "title": "锁机制与多实例安全",
+      "description": "lock-mechanism-and-multi-instance-safety",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "catalog_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "title": "前端架构（script.js + style.css）",
+      "description": "frontend-architecture",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "a2d38849-6797-4a50-aedf-a59fe5c4a737",
+      "catalog_id": "a2d38849-6797-4a50-aedf-a59fe5c4a737",
+      "title": "测试策略",
+      "description": "testing-strategy",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "c76520ab-4d31-4ab8-ab42-434c6134c248",
+      "catalog_id": "c76520ab-4d31-4ab8-ab42-434c6134c248",
+      "title": "故障排查",
+      "description": "troubleshooting-guide",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "b3ff5318-343e-456f-a069-b774042186ff",
+      "catalog_id": "b3ff5318-343e-456f-a069-b774042186ff",
+      "title": "扩展与二次开发",
+      "description": "extension-and-hacking-guide",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": "9be5d1dc-fb3e-406b-b957-1c3bc2f5c786",
+      "catalog_id": "9be5d1dc-fb3e-406b-b957-1c3bc2f5c786",
+      "title": "更新日志与兼容性",
+      "description": "changelog-and-compatibility",
+      "extend": "{}",
+      "progress_status": "completed",
+      "repo_id": "2f0eb94e-34a3-44cf-b364-b7d080b2be82",
+      "reference_count": 0,
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    }
+  ],
+  "knowledge_relations": [
+    {
+      "id": 1,
+      "source_id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "target_id": "30168178-39d1-4a56-9f9a-e100d3d48616",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 2,
+      "source_id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "target_id": "5ffb1742-61ea-4336-915d-0896b0c8079b",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 3,
+      "source_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "target_id": "76cfcd7b-36da-4bf8-ac29-a5a6540916aa",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 4,
+      "source_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "target_id": "9f98ca8e-e80d-4772-97c7-fd262f258c58",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 5,
+      "source_id": "45a6df11-cc8e-44d1-a76f-561fd1f9be70",
+      "target_id": "1d65fef2-e041-4fea-96e4-a645a04eede6",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 6,
+      "source_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "target_id": "4c4c30b4-420d-4831-8f28-3c98281b0035",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 7,
+      "source_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "target_id": "76f15caa-4360-495d-9e5a-998038974553",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 8,
+      "source_id": "10818a49-34cb-43dc-8ac9-100483554781",
+      "target_id": "da7b65db-3f4b-4ba0-a1ad-25e65010617a",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 9,
+      "source_id": "aa8f2ff4-1d25-4b27-9c0e-e7486b07439a",
+      "target_id": "015500e0-7370-4516-a74c-a3851837ed05",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    },
+    {
+      "id": 10,
+      "source_id": "d2e96521-063d-4358-a861-94ed05e7f7df",
+      "target_id": "52b72bb3-7082-4021-8f27-bc1187366dd8",
+      "source_type": "WIKI_ITEM",
+      "target_type": "WIKI_ITEM",
+      "relationship_type": "PARENT_CHILD",
+      "gmt_create": "2026-12-05T05:01:32Z",
+      "gmt_modified": "2026-12-05T05:01:32Z"
+    }
+  ]
+}

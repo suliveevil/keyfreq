@@ -1,0 +1,498 @@
+;;; keyfreq-html-tests.el --- ERT suite for the HTML report  -*- lexical-binding: t -*-
+;;
+;; Run with:
+;;
+;;   emacs -Q --batch -l test/keyfreq-html-tests.el -f ert-run-tests-batch-and-exit
+;;
+;; It builds its own fixtures in a temporary directory and never touches
+;; your real `keyfreq-file'.
+
+(require 'ert)
+;; keyfreq.el is loaded when the tests run, so the byte compiler cannot know
+;; the functions they call; the calls are dynamic and work all the same, and
+;; a wrong name still fails loudly at run time.
+(eval-when-compile
+  (when (boundp 'byte-compile-warnings)     ; only while compiling
+    (setq byte-compile-warnings
+          (remq 'unresolved
+                (if (eq byte-compile-warnings t)
+                    byte-compile-warning-types
+                  byte-compile-warnings)))))
+;; The keyfreq options and internals these tests rebind are special
+;; variables.  Declaring them here lets the byte compiler bind them
+;; dynamically in a compiled copy of this file; keyfreq.el is only
+;; loaded when the tests run, which is too late for the compiler.
+(defvar keyfreq--git)
+(defvar keyfreq--git-repo)
+(defvar keyfreq--git-versions)
+(defvar keyfreq--history-snapshots)
+(defvar keyfreq-daily-directory)
+(defvar keyfreq-file)
+(defvar keyfreq-folder)
+(defvar keyfreq-html--last-temp-report)
+(defvar keyfreq-html-history)
+(defvar keyfreq-key-file)
+
+(require 'cl-lib)
+
+(defvar kfh-here (file-name-directory
+                  (expand-file-name (or load-file-name buffer-file-name))))
+
+(defvar kfh-el (expand-file-name "../keyfreq.el" kfh-here))
+
+(defvar kfh-tmp (make-temp-file "keyfreq-html-tests-" t))
+
+(defun kfh-slurp (file)
+  (with-temp-buffer
+    (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
+    (buffer-string)))
+
+(defun kfh-fixture (entries)
+  "Write ENTRIES (a list of ((mode . cmd) . count)) as `keyfreq-file'."
+  (let ((file (make-temp-file (expand-file-name "log-" kfh-tmp))))
+    (with-temp-file file
+      (insert "(")
+      (dolist (e entries) (prin1 e (current-buffer)) (insert "\n"))
+      (insert ")"))
+    file))
+
+(defun kfh-ids (html)
+  (let ((ids nil) (p 0))
+    (while (string-match " id=\"\\([^\"]*\\)\"" html p)
+      (push (match-string 1 html) ids) (setq p (match-end 0)))
+    ids))
+
+(defun kfh-hrefs (html)
+  (let ((hrefs nil) (p 0))
+    (while (string-match " href=\"#\\([^\"]*\\)\"" html p)
+      (push (match-string 1 html) hrefs) (setq p (match-end 0)))
+    hrefs))
+
+(load kfh-el nil t)
+
+(unless (fboundp 'keyfreq--html-escape)
+  (error "keyfreq.el did not load from %s" kfh-el))
+
+(setq keyfreq-folder (expand-file-name ".." kfh-here))
+
+(ert-deftest keyfreq-html-escaping-helpers ()
+  "escaping helpers"
+  (should
+   (equal "a&amp;b&lt;c&gt;d&quot;e" (keyfreq--html-escape "a&b<c>d\"e")))
+  (should (equal "org-return" (keyfreq--html-escape 'org-return)))
+  (should (equal "57,708" (keyfreq--html-number 57708)))
+  (should (equal "999" (keyfreq--html-number 999)))
+  (should
+   (equal "benchmark-init-tree-mode"
+          (let ((used (make-hash-table :test 'equal)))
+            (keyfreq--html-id "benchmark-init/tree-mode" used))))
+  (should
+   (let ((used (make-hash-table :test 'equal)))
+     (not
+      (equal (keyfreq--html-id "a/b-mode" used)
+             (keyfreq--html-id "a-b-mode" used)))))
+)
+
+(ert-deftest keyfreq-html-recorded-key-attributes-preserve-separators ()
+  "recorded key attributes preserve separator characters"
+  (should
+   (equal " data-keys=\"[[&quot;|&quot;,2],[&quot;C-n&quot;,3]]\""
+          (keyfreq--html-keys-attr '(("|" . 2) ("C-n" . 3)))))
+)
+
+(ert-deftest keyfreq-html-shortcuts-resolved-in-the-mode-keymap ()
+  "shortcuts are resolved in the mode's own keymap"
+  (require 'dired)
+  (should (keymapp (keyfreq--mode-keymap 'dired-mode)))
+  (should
+   (equal (list global-map) (keyfreq--mode-keymaps 'no-such-mode)))
+  (should (equal "" (keyfreq--where-is-string 'dired-toggle-marks nil)))
+  (should
+   (string-match-p "\\`t"
+                   (keyfreq--where-is-string 'dired-toggle-marks
+                                             (keyfreq--mode-keymap
+                                              'dired-mode))))
+  (should
+   (progn
+     (require 'org)
+     (string-match-p "\\`RET"
+                     (keyfreq--where-is-string 'org-return
+                                               (keyfreq--mode-keymap
+                                                'org-mode)))))
+)
+
+(ert-deftest keyfreq-html-pseudo-bindings-never-reach-the-report ()
+  "pseudo bindings and unprintable keys never reach the report"
+  (should
+   (not
+    (string-match-p "menu-bar"
+                    (keyfreq--where-is-string 'save-buffer nil))))
+  (should
+   (equal "(unbound key)" (keyfreq--where-is-string 'undefined nil)))
+  (let*
+      ((log (kfh-fixture '(((dired-mode . dired-toggle-marks) . 9))))
+       (keyfreq-file log) (out (expand-file-name "pseudo.html" kfh-tmp)))
+    (require 'dired) (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (equal html
+              (decode-coding-string (encode-coding-string html 'utf-8)
+                                    'utf-8)))
+      (should
+       (not (string-match-p "data-count=\"9\">[^<]*menu-bar" html)))
+      (should (string-match-p "data-count=\"9\">t" html)))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-report-is-well-formed-and-self-contained ()
+  "report is a well formed, self-contained document"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((fundamental-mode . next-line) . 57708)
+           ((fundamental-mode . save-buffer) . 3200)
+           ((org-mode . org-return) . 12))))
+       (keyfreq-file log) (out (expand-file-name "report.html" kfh-tmp))
+       (html nil))
+    (keyfreq-html-v2 out nil) (setq html (kfh-slurp out))
+    (should
+     (string-prefix-p "<!DOCTYPE html>\n<html lang=\"en\">\n<head>" html))
+    (should (string-match-p "<meta charset=\"utf-8\">" html))
+    (should (string-match-p "<title>Keyfreq Report" html))
+    (should
+     (< (string-match-p "<head>" html) (string-match-p "<body>" html)))
+    (should (string-match-p "<style>" html))
+    (should (string-match-p "<script>" html))
+    (should (string-match-p "canvas\\[hidden\\]" html))
+    (should
+     (not
+      (string-match-p "\\(src\\|href\\)=\"[^\"]*\\.\\(js\\|css\\)\""
+                      html)))
+    (should (not (string-match-p "<xmp" html)))
+    (should (string-match-p ">57,708<" html))
+    (should (string-match-p "<td data-count=\"57708\">" html))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-exactly-one-heat-map ()
+  "there is exactly one heat map, driven by a mode menu"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((org-mode . next-line) . 40)
+           ((dired-mode . dired-toggle-marks) . 7))))
+       (keyfreq-file log) (out (expand-file-name "card.html" kfh-tmp)))
+    (require 'dired) (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (= 1
+          (let ((n 0) (p 0))
+            (while (string-match "<canvas id=\"heatmap\"" html p)
+              (setq n (1+ n) p (match-end 0)))
+            n)))
+      (should (string-match-p "id=\"mode-select\"" html))
+      (should
+       (and (string-match-p "<option value=\"all\">" html)
+            (string-match-p "<option value=\"org-mode\">" html)
+            (string-match-p "<option value=\"dired-mode\">" html)))
+      (should (string-match-p "id=\"scale-select\"" html))
+      (should (not (string-match-p "<canvas></canvas>" html))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-tables-are-sortable ()
+  "tables are sortable by command, shortcut and count"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((org-mode . next-line) . 7) ((org-mode . save-buffer) . 2))))
+       (keyfreq-file log)
+       (out (expand-file-name "sortable.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (dolist (key '("count" "percent" "command" "shortcut"))
+        (should
+         (string-match-p (format "class=\"sort\" data-sort=\"%s\"" key)
+                         html)))
+      (should (string-match-p "aria-sort=\"descending\"" html))
+      (should
+       (and (string-match-p "id=\"mode-select\"" html)
+            (not (string-match-p "id=\"mode-order\"" html))))
+      (should
+       (and (string-match-p "data-mode=\"all\"" html)
+            (string-match-p "data-mode=\"org-mode\"" html))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-recorded-keys-win-over-resolving ()
+  "recorded keys win over resolving the command"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((org-mode . self-insert-command) . 100)
+           ((org-mode . next-line) . 15))))
+       (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+       (out (expand-file-name "keys.html" kfh-tmp)))
+    (with-temp-file keyfreq-key-file
+      (insert "(((org-mode self-insert-command \"a\") . 60)\n"
+              " ((org-mode self-insert-command \"b\") . 40)\n"
+              " ((org-mode next-line \"C-n\") . 10)\n"
+              " ((org-mode next-line \"<down>\") . 5))"))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (string-match-p
+        "data-keys=\"\\[\\[&quot;a&quot;,60\\],\\[&quot;b&quot;,40\\]\\]\""
+        html))
+      (should
+       (string-match-p
+        "data-keys=\"\\[\\[&quot;C-n&quot;,10\\],\\[&quot;&lt;down&gt;&quot;,5\\]\\]\""
+        html))
+      (should (string-match-p ">a, b</td>" html)))
+    (delete-file log) (delete-file keyfreq-key-file) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-keymap-is-resolved-without-recorded-keys ()
+  "without recorded keys the keymap is resolved as before"
+  (let*
+      ((log (kfh-fixture '(((org-mode . next-line) . 9))))
+       (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+       (out (expand-file-name "nokeys.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (not (string-match-p "<td data-count=\"[0-9]+\" data-keys=" html)))
+      (should (string-match-p "data-count=\"9\">C-n" html)))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-no-archives-means-no-period-menu ()
+  "no archives and no history means no period menu and no data blob"
+  (let*
+      ((log (kfh-fixture '(((org-mode . next-line) . 3))))
+       (keyfreq-file log) (out (expand-file-name "nohist.html" kfh-tmp)))
+    (let
+        ((keyfreq-html-history nil)
+         (keyfreq-daily-directory
+          (expand-file-name "no-such-days" kfh-tmp)))
+      (keyfreq-html-v2 out nil))
+    (let ((html (kfh-slurp out)))
+      (should (not (string-match-p "id=\"keyfreq-data\"" html)))
+      (should (not (string-match-p "id=\"period-select\"" html)))
+      (should (string-match-p "id=\"mode-select\"" html)))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-report-does-not-depend-on-git ()
+  "nothing in the report depends on git"
+  (let ((source (kfh-slurp kfh-el)))
+    (should
+     (not
+      (or (fboundp 'keyfreq--git) (fboundp 'keyfreq--git-repo)
+          (fboundp 'keyfreq--git-versions)
+          (fboundp 'keyfreq--history-snapshots))))
+    (should (not (string-match-p "(git\\b" source)))
+    (should (not (string-match-p "\"git\"" source))))
+)
+
+(ert-deftest keyfreq-html-year-periods-come-from-the-archives ()
+  "year periods come from the archives, own counts and in order"
+  (let*
+      ((dir (make-temp-file "kfh-months-" t))
+       (keyfreq-daily-directory (expand-file-name "days" dir))
+       (log (kfh-fixture '(((org-mode . next-line) . 30))))
+       (keyfreq-file log))
+    (make-directory keyfreq-daily-directory t)
+    (dolist
+        (cell
+         '(("2026-08-30" . 5) ("2026-09-02" . 4) ("2026-09-30" . 3)))
+      (with-temp-file
+          (expand-file-name (concat (car cell) ".log")
+                            keyfreq-daily-directory)
+        (insert "(((org-mode . next-line) . "
+                (number-to-string (cdr cell)) ")\n)")))
+    (let*
+        ((snapshots (keyfreq--archive-snapshots log))
+         (year (assoc "2026" snapshots)) (now (assoc "now" snapshots)))
+      (should (equal '("now" "2026") (mapcar #'car snapshots)))
+      (should
+       (= 12
+          (gethash '(org-mode . next-line)
+                   (keyfreq--snapshot-count year))))
+      (should
+       (= 30
+          (gethash '(org-mode . next-line) (keyfreq--snapshot-count now)))))
+    (with-temp-file
+        (expand-file-name ".baseline.log" keyfreq-daily-directory)
+      (insert "(((org-mode . next-line) . 100)\n)"))
+    (should
+     (= 112
+        (gethash '(org-mode . next-line)
+                 (keyfreq--snapshot-count
+                  (assoc "2026" (keyfreq--archive-snapshots log))))))
+    (delete-directory dir t) (delete-file log))
+)
+
+(ert-deftest keyfreq-html-period-carries-its-own-keys ()
+  "a period carries the keys pressed during it, not the all-time split"
+  (let*
+      ((dir (make-temp-file "kfh-periodkeys-" t))
+       (keyfreq-daily-directory (expand-file-name "days" dir))
+       (log (kfh-fixture '(((org-mode . next-line) . 10))))
+       (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+       (out (expand-file-name "periodkeys.html" kfh-tmp)))
+    (make-directory keyfreq-daily-directory t)
+    (with-temp-file (keyfreq--daily-file)
+      (insert "(((org-mode . next-line) . 10)\n)"))
+    (with-temp-file (keyfreq--key-daily-file)
+      (insert
+       "(((org-mode next-line \"C-n\") . 6)\n ((org-mode next-line \"<down>\") . 4)\n)"))
+    (with-temp-file keyfreq-key-file
+      (insert "(((org-mode next-line \"C-n\") . 1)\n)"))
+    (let*
+        ((snapshots (keyfreq--report-snapshots log))
+         (today (assoc "today" snapshots))
+         (payload (keyfreq--history-payload snapshots)))
+      (should (not (null today)))
+      (should
+       (= 6
+          (gethash (list 'org-mode 'next-line "C-n")
+                   (keyfreq--snapshot-keys today))))
+      (should
+       (= 4
+          (gethash (list 'org-mode 'next-line "<down>")
+                   (keyfreq--snapshot-keys today))))
+      (should (> (length (nth 4 payload)) 0))
+      (should
+       (and (member "C-n" (nth 3 payload))
+            (member "<down>" (nth 3 payload))))
+      (should
+       (cl-every
+        (lambda (row)
+          (and (< (nth 1 row) (length (nth 1 payload)))
+               (< (nth 2 row) (length (nth 1 payload)))
+               (< (nth 3 row) (length (nth 3 payload)))))
+        (nth 4 payload))))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should (string-match-p "\"keyRows\":\\[" html))
+      (should (string-match-p "\"keyNames\":\\[" html))
+      (should (string-match-p "u003cdown.u003e" html))
+      (should (not (string-match-p "\"keyNames\":\\[[^]]*<" html))))
+    (delete-directory dir t) (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-period-without-keys-falls-back ()
+  "a period without recorded keys falls back to the all-time split"
+  (let*
+      ((dir (make-temp-file "kfh-nokeys-" t))
+       (keyfreq-daily-directory (expand-file-name "days" dir))
+       (log (kfh-fixture '(((org-mode . next-line) . 10))))
+       (keyfreq-file log))
+    (make-directory keyfreq-daily-directory t)
+    (with-temp-file (keyfreq--daily-file)
+      (insert "(((org-mode . next-line) . 10)\n)"))
+    (let ((today (assoc "today" (keyfreq--report-snapshots log))))
+      (should (not (null today)))
+      (should
+       (= 10
+          (gethash '(org-mode . next-line)
+                   (keyfreq--snapshot-count today))))
+      (should (zerop (hash-table-count (keyfreq--snapshot-keys today))))
+      (should (hash-table-p (keyfreq--snapshot-keys today))))
+    (delete-directory dir t) (delete-file log))
+)
+
+(ert-deftest keyfreq-html-mode-names-are-escaped ()
+  "mode names are escaped everywhere they appear"
+  (let*
+      ((weird (intern (concat "weird<mode>&" "\"" "name")))
+       (log (kfh-fixture (list (cons (cons weird 'next-line) 11))))
+       (keyfreq-file log) (out (expand-file-name "weird.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (string-match-p "data-mode=\"weird&lt;mode&gt;&amp;&quot;name\""
+                       html))
+      (should
+       (string-match-p ">weird&lt;mode&gt;&amp;&quot;name</h2>" html))
+      (should (not (string-match-p "weird<mode>" html))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-anchors-resolve-and-ids-are-unique ()
+  "anchors resolve and ids are unique"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((org-mode . org-return) . 5) ((text-mode . next-line) . 3)
+           ((fundamental-mode . save-buffer) . 1))))
+       (keyfreq-file log)
+       (out (expand-file-name "anchors.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let*
+        ((html (kfh-slurp out)) (ids (kfh-ids html))
+         (hrefs (kfh-hrefs html)))
+      (should (not (string-match-p "<nav class=\"header\"" html)))
+      (should (cl-every (lambda (h) (member h ids)) hrefs))
+      (should
+       (= (length ids) (length (delete-dups (copy-sequence ids))))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-mode-name-with-a-slash-is-safe ()
+  "a mode name containing / does not break anything"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((benchmark-init/tree-mode . save-buffer) . 7)
+           ((benchmark-init/tree-mode . keyboard-quit) . 2))))
+       (keyfreq-file log) (out (expand-file-name "slash.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should
+       (string-match-p "data-mode=\"benchmark-init/tree-mode\"" html))
+      (should
+       (not (string-match-p "id=\"benchmark-init/tree-mode\"" html)))
+      (should
+       (not (string-match-p "id=\"benchmark-init/tree-mode\"" html))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-html-v1-declares-its-encoding ()
+  "keyfreq-html (v1) also declares its encoding"
+  (let*
+      ((log (kfh-fixture '(((org-mode . org-return) . 3))))
+       (keyfreq-file log) (out (expand-file-name "v1.html" kfh-tmp)))
+    (keyfreq-html out t)
+    (let ((html (kfh-slurp out)))
+      (should (string-prefix-p "<!DOCTYPE html>" html))
+      (should (string-match-p "<meta charset=\"utf-8\">" html))
+      (should (string-match-p "<title>" html))
+      (should (not (string-match-p "<a name=" html))))
+    (delete-file log) (delete-file out))
+)
+
+(ert-deftest keyfreq-html-previous-temp-report-is-cleaned-up ()
+  "the previous temporary report is cleaned up"
+  (let*
+      ((log (kfh-fixture '(((org-mode . org-return) . 1))))
+       (keyfreq-file log) (first nil) (second nil))
+    (setq first (keyfreq-html-v2 nil nil))
+    (should (file-exists-p first))
+    (setq second (keyfreq-html-v2 nil nil))
+    (should (file-exists-p second)) (should (not (file-exists-p first)))
+    (should
+     (let ((named (expand-file-name "named.html" kfh-tmp)))
+       (keyfreq-html-v2 named nil)
+       (and (file-exists-p named)
+            (not (equal keyfreq-html--last-temp-report named)))))
+    (delete-file log))
+)
+
+;; The fixtures live in a temporary directory, and the tests run after this
+;; file has been loaded, so the directory is removed on exit.
+(add-hook 'kill-emacs-hook
+          (lambda ()
+            (when (file-directory-p kfh-tmp)
+              (ignore-errors (delete-directory kfh-tmp t)))))

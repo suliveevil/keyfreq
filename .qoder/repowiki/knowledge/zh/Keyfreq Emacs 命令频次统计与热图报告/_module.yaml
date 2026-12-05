@@ -1,0 +1,43 @@
+schema_version: 1
+module_path: root
+title: Keyfreq Emacs 命令频次统计与热图报告
+scope:
+    - test/
+    - .gitignore
+    - README.md
+    - keyfreq.el
+    - script.js
+    - style.css
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: cc469cac-b772-4bef-bb2c-933e1b49c289
+kk_cards:
+    architecture_design:
+        id: ce441056-f595-47b9-bc8c-31bd0fcc90f5
+        title: Keyfreq Emacs 命令频次统计与热图报告
+    coding_conventions:
+        id: 32499569-53e7-4f13-b0cf-e389f6dbabdf
+        title: Keyfreq Emacs 命令频次统计与热图报告
+    overview:
+        id: 91033c78-a9f4-4971-a0bb-44560b2c624d
+        title: Keyfreq Emacs 命令频次统计与热图报告
+    tech_stack:
+        id: d003f11c-794d-4754-b60d-f85bcc7b78e8
+        title: Keyfreq Emacs 命令频次统计与热图报告
+    unique_setup_and_commands:
+        id: a2fe682c-dd3d-4e1a-bee0-75f5d4190a8f
+        title: Keyfreq Emacs 命令频次统计与热图报告
+    configuration_system:
+        id: 4f4d2898-7fc6-4872-b47c-930466583077
+        title: Keyfreq Emacs 扩展的定制化系统（defcustom 配置项与存档文件）
+    error_handling:
+        id: 23dd87ed-d744-47c2-8561-f11d6fcb9a8d
+        title: Emacs Lisp 错误处理：condition-case / ignore-errors / user-error 三分模型
+    frontend_style:
+        id: ee1f07b0-27c8-4a92-851e-ae62b36c0b90
+        title: Keyfreq 热图报告的内联 CSS 与原生 JS 交互样式
+kk_repo_cards:
+    - configuration_system
+    - error_handling
+    - frontend_style

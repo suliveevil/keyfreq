@@ -1,0 +1,21 @@
+# 知识卡导出索引文件
+schema_version: 1
+locale: zh-CN
+commit: 86644dbf66d90cc07b261462a48e1c32d5ae8c87
+branch: master
+exported_at: "2026-12-05T04:43:56Z"
+modules:
+    root:
+        dir_name: Keyfreq Emacs 命令频次统计与热图报告
+        title: Keyfreq Emacs 命令频次统计与热图报告
+        scope:
+            - test/
+            - .gitignore
+            - README.md
+            - keyfreq.el
+            - script.js
+            - style.css
+        source_files: []
+        children: []
+        depends_on: []
+        related_to: []
