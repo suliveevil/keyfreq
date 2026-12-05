@@ -324,11 +324,23 @@
             maxY = Math.max(maxY, k.y + k.height);
         });
 
-        var max = 0, total = 0;
+        var max = 0, total = 0, topName = null, topValue = 0;
         Object.keys(bag).forEach(function (name) {
             max = Math.max(max, bag[name]);
             total += bag[name];
+            if (bag[name] > topValue) {
+                topValue = bag[name];
+                topName = name;
+            }
         });
+
+        /* fill the card instead of leaving the right half blank; the cap
+           keeps the map from towering over the table on wide screens */
+        var spanX = maxX + 0.8 + 3.4;
+        var avail = canvas.parentNode ? canvas.parentNode.clientWidth : 0;
+        if (avail > 0) {
+            U = Math.max(18, Math.min(52, Math.floor(avail / spanX)));
+        }
 
         var legendX = (maxX + 0.8) * U;
 
@@ -402,6 +414,20 @@
             ctx.fillStyle = muted ? mutedInk : (hot && t > 0.55 ? "#fff" : ink);
             drawKeyLabel(ctx, key, x, y, w, h, U);
 
+            /* the count is a second channel: the map stays readable when
+               the reader cannot tell red from white */
+            if (value > 0) {
+                ctx.save();
+                ctx.font = Math.max(8, Math.round(U * 0.22)) +
+                    "px -apple-system, Arial, sans-serif";
+                ctx.textAlign = "right";
+                ctx.textBaseline = "alphabetic";
+                ctx.fillStyle = muted ? mutedInk
+                    : (hot && t > 0.55 ? "rgba(255,255,255,.92)" : "#333");
+                ctx.fillText(compactNumber(value), x + w - 3, y + h - 4);
+                ctx.restore();
+            }
+
             keyBoxes.push({
                 x: x, y: y, w: w, h: h,
                 names: key.name,
@@ -409,6 +435,13 @@
                 share: total ? value / total : 0
             });
         });
+
+        canvas.setAttribute("aria-label",
+            (topName
+             ? "Keyboard heat map, " + total.toLocaleString() +
+               " presses mapped; top key " + displayKeyName(topName) +
+               " with " + topValue.toLocaleString()
+             : "Keyboard heat map; no presses mapped"));
 
         /* legend: vertical ramp plus three labels */
         if (!max) return { max: 0, total: 0 };
@@ -457,7 +490,10 @@
                 var cells = rows[i].children;
                 if (cells.length < 4) continue;
                 var command = cells[2].textContent.trim();
-                bag[command] = parseInt(cells[0].textContent.replace(/[^0-9]/g, ""), 10) || 0;
+                var countAttr = cells[3] && cells[3].getAttribute("data-count");
+                bag[command] = countAttr !== null
+                    ? (parseInt(countAttr, 10) || 0)
+                    : (parseInt(cells[0].textContent.replace(/[^0-9]/g, ""), 10) || 0);
                 var cell = cells[3];
                 texts[command] = {
                     text: cell.textContent,
@@ -687,6 +723,8 @@
                                        {numeric: true, sensitivity: "base"});
     }
 
+    var sortState = { key: "count", dir: -1 };
+
     function sortRowsOf(table, key, direction) {
         var tbody = table.querySelector("tbody");
         if (!tbody) return;
@@ -712,6 +750,8 @@
             header.parentNode.setAttribute(
                 "aria-sort", direction > 0 ? "ascending" : "descending");
         }
+        sortState.key = key;
+        sortState.dir = direction;
         table.dataset.sortKey = key;
         table.dataset.sortDir = String(direction);
     }
@@ -722,12 +762,19 @@
             button.addEventListener("click", function () {
                 var key = button.getAttribute("data-sort");
                 var direction = -1;
-                if (key === table.dataset.sortKey) {
-                    direction = -parseInt(table.dataset.sortDir || "-1", 10);
+                if (key === sortState.key) {
+                    direction = -sortState.dir;
                 } else if (key === "command" || key === "shortcut") {
                     direction = 1;      /* names read best A-to-Z */
                 }
                 sortRowsOf(table, key, direction);
+                /* the other mode tables inherit the choice, so switching
+                   modes never silently changes the order */
+                Array.prototype.forEach.call(
+                    document.querySelectorAll("section[data-mode] table"),
+                    function (other) {
+                        if (other !== table) sortRowsOf(other, key, direction);
+                    });
             });
         });
     }
@@ -769,6 +816,19 @@
         return totals;
     }
 
+    /* A key cap drawn as "F" is stored as "f"; a modifier cap is stored
+       as "C" and prints as the control glyph. */
+    function displayKeyName(name) {
+        if (/^[a-z]$/.test(name)) return name.toUpperCase();
+        return KEY_LABEL[name] || name;
+    }
+
+    function compactNumber(n) {
+        if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+        if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
+        return String(n);
+    }
+
     function number(n) {
         return n.toLocaleString();
     }
@@ -797,13 +857,6 @@
             select.value = selected;
         }
 
-        var meta = document.getElementById("modes-meta");
-        if (meta) {
-            var live = realModes(data).filter(function (mode) {
-                return totals[mode] > 0;
-            }).length;
-            meta.textContent = live + " of " + realModes(counts).length + " modes";
-        }
     }
 
     var unionCache = { stamp: null, data: null };
@@ -855,8 +908,7 @@
 
         table.querySelector("tbody").innerHTML = html ||
             "<tr><td colspan=\"4\" class=\"empty\">no presses in this period</td></tr>";
-        sortRowsOf(table, table.dataset.sortKey || "count",
-                   parseInt(table.dataset.sortDir || "-1", 10));
+        sortRowsOf(table, sortState.key, sortState.dir);
     }
 
     /* ---------- key focus ---------- */
@@ -915,10 +967,35 @@
         });
     }
 
+    var filterInput = null;
+
+    function filterQuery() {
+        return filterInput ? filterInput.value.trim().toLowerCase() : "";
+    }
+
+    function rowMatchesFilter(row, query) {
+        if (!query) return true;
+        var cells = row.children;
+        var command = cells[2] ? cells[2].textContent.toLowerCase() : "";
+        var shortcut = cells[3] ? cells[3].textContent.toLowerCase() : "";
+        return command.indexOf(query) >= 0 || shortcut.indexOf(query) >= 0;
+    }
+
     function applyFocusToTable(section) {
         var rows = section.querySelectorAll("tbody tr");
+        var query = filterQuery();
+        var shown = 0;
         for (var i = 0; i < rows.length; i++) {
-            rows[i].hidden = focusKey ? !rowMatchesFocus(rows[i]) : false;
+            var row = rows[i];
+            row.hidden = (focusKey && !rowMatchesFocus(row)) ||
+                !rowMatchesFilter(row, query);
+            if (!row.hidden) shown += 1;
+        }
+        var status = document.getElementById("filter-status");
+        if (status) {
+            status.textContent = query
+                ? (shown + " of " + rows.length + " commands")
+                : "";
         }
     }
 
@@ -932,9 +1009,18 @@
         var scaleSelect = document.getElementById("scale-select");
         var periodSelect = document.getElementById("period-select");
         var summary = document.getElementById("scope-summary");
+        var coverage = document.getElementById("press-coverage");
+        var topKeys = document.getElementById("top-keys");
         var emptyNote = document.getElementById("empty-note");
         var tip = document.getElementById("key-tip");
         var lastPeriod = null;
+        filterInput = document.getElementById("command-filter");
+        if (filterInput) {
+            filterInput.addEventListener("input", function () {
+                var section = sectionsById[modeSelect.value] || sectionsById.all;
+                if (section) applyFocusToTable(section);
+            });
+        }
 
         var allSections = [];
         var sectionsById = Object.create(null);
@@ -1072,6 +1158,44 @@
             var stats = draw(canvas, bag, scaleSelect ? scaleSelect.value : "sqrt",
                              focusKey, focusRelated);
 
+            var selection = mode === "all" ? unionOf(data) : (data[mode] || {});
+            var grand = 0;
+            Object.keys(selection).forEach(function (command) {
+                grand += selection[command] || 0;
+            });
+            if (coverage) {
+                var unmapped = Math.max(0, grand - stats.total);
+                coverage.textContent = stats.total.toLocaleString() + " of " +
+                    grand.toLocaleString() + " presses mapped to keys" +
+                    (unmapped
+                     ? " (" + unmapped.toLocaleString() + " without a binding)"
+                     : "");
+            }
+            if (topKeys) {
+                topKeys.innerHTML = "";
+                var byLabel = Object.create(null);
+                Object.keys(bag).forEach(function (name) {
+                    if (bag[name] <= 0) return;
+                    var label = displayKeyName(name);
+                    byLabel[label] = (byLabel[label] || 0) + bag[name];
+                });
+                var ranked = Object.keys(byLabel).map(function (label) {
+                    return [label, byLabel[label]];
+                }).sort(function (a, b) { return b[1] - a[1]; })
+                    .slice(0, 6);
+                if (stats.max > 0 && ranked.length) {
+                    topKeys.hidden = false;
+                    ranked.forEach(function (pair) {
+                        var li = document.createElement("li");
+                        li.textContent = pair[0] + " \u00b7 " +
+                            pair[1].toLocaleString();
+                        topKeys.appendChild(li);
+                    });
+                } else {
+                    topKeys.hidden = true;
+                }
+            }
+
             canvas.hidden = stats.max === 0;
             emptyNote.hidden = stats.max !== 0;
             if (stats.max === 0) {
@@ -1134,6 +1258,11 @@
         modeSelect.addEventListener("change", render);
         if (scaleSelect) scaleSelect.addEventListener("change", render);
         if (periodSelect) periodSelect.addEventListener("change", render);
+        var resizeTimer = null;
+        window.addEventListener("resize", function () {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(render, 120);
+        });
         render();
     }
 

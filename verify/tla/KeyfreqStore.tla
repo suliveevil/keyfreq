@@ -1,107 +1,121 @@
 ---- MODULE KeyfreqStore ----
-\* The save-transaction state machine.
+\* The append-only log plus snapshot state machine.
 \*
-\* Memory holds deltas (`mem', `keysMem').  A save has two durable layers:
-\* today's archive (`day', `keyday'), which is authoritative, and the
-\* cumulative rollup (`rollup', `keyfile'), which is a materialised view.
-\* The order matters: archive first, rollup second.  If the rollup write
-\* fails, the deltas are already safe in the archive, so memory can be
-\* cleared and the rollup marked dirty (`keyfreq--rollup-dirty').
+\* Every save appends one record to the log.  The snapshot is a
+\* materialised view written only by compaction, which (1) renames the
+\* live log to `<log>.compacting-<stamp>', (2) writes a snapshot whose
+\* header names that aside file, and (3) deletes the aside.
+\*
+\* Reading is snapshot + replay(live log) + replay(aside), except that an
+\* aside already named in the snapshot header is deleted, not replayed:
+\* its counters are in the snapshot, so replaying it would double them.
 \*
 \* The model checks:
 \*
-\*   ArchiveComplete      every accepted press is either pending or archived
-\*   CleanRollupExact     a clean rollup equals the archive
-\*   RollupNotAhead       the rollup never runs ahead of the archive
-\*   DirtyIsRepaired      a dirty rollup is eventually rebuilt, even when
-\*                        nothing new has been counted
+\*   DurableEqualsAccepted  snapshot + live log + unabsorbed aside + memory
+\*                          holds every accepted press, at every point,
+\*                          including the window between the rename and the
+\*                          snapshot write
+\*   ArchiveComplete        every saved press is in the daily view
+\*   ArchiveNotAhead        a view never counts more than was pressed
+\*   SnapshotNotAhead       the snapshot never counts more than was pressed
 \*
-\* `RepairEnabled = FALSE' models the old `keyfreq--nothing-to-save-p',
-\* which skipped the save while the rollup was dirty and starved the repair.
+\* `DeleteMode = "before-absorbed"' models the old compaction, which
+\* deleted the log before the snapshot had absorbed it: the counters are
+\* gone from the only file a reader can see.  `DoubleCountRead' models a
+\* reader that replays a named aside on top of the snapshot.
 
 EXTENDS Naturals, TLC
 
-CONSTANTS MaxPresses, RollupFails, RepairEnabled
+CONSTANTS MaxPresses, DeleteMode
 
-VARIABLES accepted, mem, keysMem, rollup, day, keyfile, keyday, dirty
+VARIABLES accepted, mem, log, snapshot, day, aside, named
 
-vars == <<accepted, mem, keysMem, rollup, day, keyfile, keyday, dirty>>
+vars == <<accepted, mem, log, snapshot, day, aside, named>>
 
 TypeOK ==
   /\ accepted \in 0..MaxPresses
   /\ mem \in 0..MaxPresses
-  /\ keysMem \in 0..MaxPresses
-  /\ rollup \in 0..MaxPresses
+  /\ log \in 0..MaxPresses
+  /\ snapshot \in 0..MaxPresses
   /\ day \in 0..MaxPresses
-  /\ keyfile \in 0..MaxPresses
-  /\ keyday \in 0..MaxPresses
-  /\ dirty \in BOOLEAN
+  /\ aside \in 0..MaxPresses
+  /\ named \in BOOLEAN
 
 Init ==
   /\ accepted = 0
   /\ mem = 0
-  /\ keysMem = 0
-  /\ rollup = 0
+  /\ log = 0
+  /\ snapshot = 0
   /\ day = 0
-  /\ keyfile = 0
-  /\ keyday = 0
-  /\ dirty = FALSE
+  /\ aside = 0
+  /\ named = FALSE
 
 \* One command invocation reaches the in-memory table.
 Press ==
   /\ accepted < MaxPresses
   /\ accepted' = accepted + 1
   /\ mem' = mem + 1
-  /\ keysMem' = keysMem + 1
-  /\ UNCHANGED <<rollup, day, keyfile, keyday, dirty>>
+  /\ UNCHANGED <<log, snapshot, day, aside, named>>
 
-\* A save takes the lock, writes the archive and then the rollup.  Only
-\* the rollup write can fail, and only after the archive is durable.
+\* A save: one append, then the additive daily views.  A failed view
+\* cannot lose anything, because the log already holds the record.
 Save ==
   /\ mem > 0
+  /\ log' = log + mem
   /\ day' = day + mem
-  /\ keyday' = keyday + keysMem
-  /\ keyfile' = keyfile + keysMem
   /\ mem' = 0
-  /\ keysMem' = 0
-  /\ IF RollupFails
-     THEN /\ rollup' = rollup
-          /\ dirty' = TRUE
-     ELSE /\ rollup' = rollup + mem
-          /\ dirty' = FALSE
-  /\ UNCHANGED accepted
+  /\ UNCHANGED <<accepted, snapshot, aside, named>>
 
-\* Rebuilding the rollup from the archives.  This is what a save does
-\* before writing new deltas, and what an idle save has to do as well.
-Repair ==
-  /\ RepairEnabled
-  /\ dirty
-  /\ mem = 0
-  /\ keysMem = 0
-  /\ rollup' = day
-  /\ dirty' = FALSE
-  /\ UNCHANGED <<accepted, mem, keysMem, day, keyfile, keyday>>
+\* Compaction step 1: the live log becomes an aside file.  Nothing has
+\* absorbed it yet, so a reader still has to replay it.
+CompactRename ==
+  /\ log > 0
+  /\ aside = 0
+  /\ ~named
+  /\ aside' = log
+  /\ log' = 0
+  /\ UNCHANGED <<accepted, mem, snapshot, day, named>>
 
-\* The autosave tick that finds nothing worth writing.
+\* Compaction step 2: the snapshot absorbs the aside and names it.
+CompactSnapshot ==
+  /\ aside > 0
+  /\ ~named
+  /\ snapshot' = snapshot + aside
+  /\ named' = TRUE
+  /\ UNCHANGED <<accepted, mem, log, day, aside>>
+
+\* Compaction step 3: the absorbed aside is deleted.
+CompactCleanup ==
+  /\ aside > 0
+  /\ \/ named
+     \/ DeleteMode = "before-absorbed"
+  /\ aside' = 0
+  /\ named' = FALSE
+  /\ UNCHANGED <<accepted, mem, log, snapshot, day>>
+
 Skip == UNCHANGED vars
 
-Next == Press \/ Save \/ Repair \/ Skip
+Next == Press \/ Save \/ CompactRename \/ CompactSnapshot
+        \/ CompactCleanup \/ Skip
 
 Spec == Init /\ [][Next]_vars
-        /\ WF_vars(Press) /\ WF_vars(Save) /\ WF_vars(Repair)
 
-\* Every accepted press is either still in memory or in today's archive.
+\* A reader sees the snapshot, the live log, and any aside the snapshot
+\* does not name.  That view plus memory is every accepted press.
+DurableEqualsAccepted ==
+  snapshot + log + (IF named THEN 0 ELSE aside) + mem = accepted
+
 ArchiveComplete == day + mem = accepted
-KeyArchiveComplete == keyday + keysMem = accepted
 
-\* A clean rollup is exactly the archive.
-CleanRollupExact == dirty = FALSE => rollup = day
+ArchiveNotAhead == day <= accepted
 
-\* The rollup is a view of the archive, never ahead of it.
-RollupNotAhead == rollup <= day
-KeyRollupExact == keyfile = keyday
+SnapshotNotAhead == snapshot <= accepted
 
-\* The defect: after a failed rollup write, an idle save must still repair.
-DirtyIsRepaired == (dirty = TRUE) ~> (dirty = FALSE)
+\* The defect the reader must refuse: a named aside replayed on top of
+\* the snapshot that already absorbed it.
+Reader == snapshot + log + (IF DeleteMode = "double-count" THEN aside ELSE 0)
+
+ReaderNeverAhead == Reader <= accepted - mem
 
 ====

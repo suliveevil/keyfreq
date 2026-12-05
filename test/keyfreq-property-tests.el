@@ -97,7 +97,10 @@
   "Run BODY with exclusions off and files inside `kfp-tmp'."
   `(let ((keyfreq-excluded-commands nil)
          (keyfreq-excluded-regexp nil)
-         (keyfreq-record-keys nil))
+         (keyfreq-record-keys nil)
+         (keyfreq-daily-archive nil)
+         (keyfreq-daily-directory kfp-tmp)
+         (keyfreq-log-file nil))
      ,@body))
 
 ;;; ------------------------------------------------------------------
@@ -121,14 +124,22 @@ Covers the lost/double-count fixes in 26f840a and the in-place merge."
        (should (kfp-tables-equal expected (kfp-read-total file)))))))
 
 (ert-deftest keyfreq-property-save-round-trips ()
-  "Saving a table and reading it back preserves every count.
-Covers the file-format fixes (d6a603a, bbcaabc) and the writer."
+  "A save appended to the log and loaded back preserves every count.
+
+The old writer had to rebuild the whole sexp; the log path only has to
+append one JSON line, so this property now exercises the record format
+and the replay, not just the writer."
   (kfp-with-options
    (dotimes (iteration 40)
      (let* ((table (kfp-table (+ iteration 200) 15))
+            (expected (copy-hash-table table))
             (keyfreq-file (kfp-fresh-file (format "save-%d.log" iteration))))
-       (keyfreq--save-full table)
-       (should (kfp-tables-equal table (kfp-read-total keyfreq-file)))))))
+       ;; The save clears the table; the log is the copy that has to survive.
+       (should (keyfreq-table-save table t))
+       (should (zerop (hash-table-count table)))
+       (let ((loaded (make-hash-table :test 'equal)))
+         (keyfreq-table-load loaded)
+         (should (kfp-tables-equal expected loaded)))))))
 
 (ert-deftest keyfreq-property-json-preserves-counts ()
   "JSON encoding is lossless for every command/mode pair.

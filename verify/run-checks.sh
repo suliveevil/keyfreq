@@ -12,7 +12,7 @@ cd "$root" || exit 1
 
 status=0
 
-for suite in test/keyfreq-tests.el test/keyfreq-html-tests.el test/keyfreq-ert-tests.el test/keyfreq-property-tests.el test/keyfreq-fast-tests.el; do
+for suite in test/keyfreq-tests.el test/keyfreq-html-tests.el test/keyfreq-ert-tests.el test/keyfreq-property-tests.el test/keyfreq-fast-tests.el test/keyfreq-adversarial-tests.el; do
     echo "== $suite =="
     out=$(emacs -Q --batch -l "$suite" -f ert-run-tests-batch-and-exit 2>&1)
     rc=$?

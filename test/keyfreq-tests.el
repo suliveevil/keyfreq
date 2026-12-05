@@ -32,10 +32,8 @@
 (defvar keyfreq-excluded-commands)
 (defvar keyfreq-file)
 (defvar keyfreq-file-lock)
-(defvar keyfreq-incremental-save)
 (defvar keyfreq-key-file)
 (defvar keyfreq-key-table)
-(defvar keyfreq-lock-retries)
 (defvar keyfreq-mode)
 (defvar keyfreq-prompt)
 (defvar keyfreq-record-keys)
@@ -95,6 +93,29 @@
 
 (defun kf-get (file key) (gethash key (kf-totals file)))
 
+(defun kf-file-string (file)
+  (if (file-exists-p file)
+      (with-temp-buffer
+        (let ((coding-system-for-read 'utf-8-unix))
+          (insert-file-contents file))
+        (buffer-string))
+    ""))
+
+(defun kf-disk (file)
+  "Totals a fresh Emacs would see: the snapshot plus the replayed log."
+  (let ((keyfreq-file file)
+        (keyfreq-file-lock (concat file ".lock"))
+        (keyfreq-key-file (concat file ".keys"))
+        (keyfreq-daily-archive nil)
+        (keyfreq-table (make-hash-table :test 'equal)))
+    (keyfreq-table-load keyfreq-table)
+    (let ((h (make-hash-table :test 'equal)))
+      (maphash (lambda (k v) (puthash k v h)) keyfreq-table)
+      h)))
+
+(defun kf-disk-get (file key)
+  (gethash key (kf-disk file)))
+
 (defun kf-lines (file)
   (with-temp-buffer
     (let ((coding-system-for-read 'utf-8-unix)) (insert-file-contents file))
@@ -123,164 +144,100 @@
   (error "keyfreq.el did not load from %s" kf-el))
 
 (ert-deftest keyfreq-persist-existing-counters-rewritten-in-place ()
-  "existing counters are rewritten in place"
-  (let*
-      ((file (kf-fixture)) (orig (kf-fixture)) (before (kf-totals file))
-       (nlines (length (kf-lines file))))
-    (copy-file file orig t)
+  "A save appends one line and leaves the snapshot untouched."
+  (let* ((file (kf-fixture)) (before (kf-file-string file))
+         (nlines (length (kf-lines file))))
     (kf-save file
              (kf-make-table
               '((org-mode cmd-0 5) (org-mode cmd-3 12)
                 (fundamental-mode cmd-1 1)))
              t)
-    (should
-     (= (+ 5 (gethash '(org-mode . cmd-0) before))
-        (kf-get file '(org-mode . cmd-0))))
-    (should
-     (= (+ 12 (gethash '(org-mode . cmd-3) before))
-        (kf-get file '(org-mode . cmd-3))))
-    (should
-     (= (+ 1 (gethash '(fundamental-mode . cmd-1) before))
-        (kf-get file '(fundamental-mode . cmd-1))))
-    (should (equal (cons 3 3) (kf-git-diff-size orig file)))
+    (should (string= before (kf-file-string file)))
     (should (= nlines (length (kf-lines file))))
-    (should
-     (equal (mapcar #'car (kf-read-entries orig))
-            (mapcar #'car (kf-read-entries file))))
-    (delete-file file) (delete-file orig))
-)
+    (should (= 1 (length (car (keyfreq--log-read (concat file ".log"))))))
+    (should (= (+ 5 (kf-get file '(org-mode . cmd-0)))
+               (kf-disk-get file '(org-mode . cmd-0))))
+    (should (= (+ 12 (kf-get file '(org-mode . cmd-3)))
+               (kf-disk-get file '(org-mode . cmd-3))))
+    (should (= (+ 1 (kf-get file '(fundamental-mode . cmd-1)))
+               (kf-disk-get file '(fundamental-mode . cmd-1))))
+    (delete-file file)))
 
 (ert-deftest keyfreq-persist-unknown-keys-are-appended ()
-  "unknown keys are appended, nothing else moves"
-  (let* ((file (kf-fixture)) (orig (kf-fixture)))
-    (copy-file file orig t)
+  "Unknown keys become one record; the snapshot is not rewritten."
+  (let* ((file (kf-fixture)) (before (kf-file-string file)))
     (kf-save file
              (kf-make-table
               '((org-mode brand-new-a 3) (prog-mode brand-new-b 1)))
              t)
-    (should (= 3 (kf-get file '(org-mode . brand-new-a))))
-    (should (= 1 (kf-get file '(prog-mode . brand-new-b))))
-    (should (equal (cons 2 0) (kf-git-diff-size orig file)))
-    (let ((new (kf-lines file)) (old (kf-lines orig)))
-      (should
-       (cl-every
-        (lambda (l) (or (not (string-prefix-p "((" l)) (member l new)))
-        old))
-      (should (string= ")" (car (last (kf-lines file)))))
-      (should
-       (= (length (kf-read-entries file))
-          (hash-table-count (kf-totals file)))))
-    (delete-file file) (delete-file orig))
-)
+    (should (string= before (kf-file-string file)))
+    (should (= 3 (kf-disk-get file '(org-mode . brand-new-a))))
+    (should (= 1 (kf-disk-get file '(prog-mode . brand-new-b))))
+    (should (= 1 (length (car (keyfreq--log-read (concat file ".log"))))))
+    (delete-file file) (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-no-drift-over-many-saves ()
-  "no drift over many incremental saves"
-  (let*
-      ((file (kf-fixture)) (expected (kf-totals file))
-       (keys
-        (let (ks) (maphash (lambda (k _v) (push k ks)) expected) ks)))
+  "No drift over many appends, read back the way a restart would."
+  (let* ((file (kf-fixture)) (expected (kf-totals file))
+         (keys (let (ks) (maphash (lambda (k _v) (push k ks)) expected) ks)))
     (dotimes (i 30)
-      (let*
-          ((key (nth (mod (* i 37) (length keys)) keys)) (delta (1+ i)))
+      (let* ((key (nth (mod (* i 37) (length keys)) keys)) (delta (1+ i)))
         (puthash key (+ (gethash key expected 0) delta) expected)
         (kf-save file
                  (kf-make-table (list (list (car key) (cdr key) delta)))
                  t)))
-    (let ((actual (kf-totals file)) (bad nil))
-      (maphash
-       (lambda (k v)
-         (unless (equal v (gethash k actual :missing))
-           (setq bad (cons k bad))))
-       expected)
+    (let ((actual (kf-disk file)) (bad nil))
+      (maphash (lambda (k v)
+                 (unless (equal v (gethash k actual :missing))
+                   (setq bad (cons k bad))))
+               expected)
       (should (null bad))
       (should (= (hash-table-count expected) (hash-table-count actual))))
-    (delete-file file))
-)
+    (delete-file file) (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-unicode-survives-byte-for-byte ()
-  "unicode symbols survive byte for byte"
-  (let*
-      ((file (make-temp-file (expand-file-name "uni-" kf-tmp)))
-       (orig (make-temp-file (expand-file-name "uni0-" kf-tmp)))
-       (weird (intern "hippie-expand​")))
+  "Unicode symbols survive the log round trip byte for byte."
+  (let* ((file (make-temp-file (expand-file-name "uni-" kf-tmp)))
+         (weird (intern "hippie-expand​")))
     (with-temp-file file
       (insert "(")
       (prin1 (cons (cons 'fundamental-mode weird) 7) (current-buffer))
       (insert "\n")
       (prin1 (cons (cons 'org-mode 'org-return) 11) (current-buffer))
       (insert "\n)"))
-    (copy-file file orig t)
-    (kf-save file
-             (kf-make-table (list (list 'fundamental-mode weird 1))) t)
-    (should (= 8 (kf-get file (cons 'fundamental-mode weird))))
-    (should (equal (cons 1 1) (kf-git-diff-size orig file)))
-    (should
-     (with-temp-buffer
-       (let ((coding-system-for-read 'utf-8-unix))
-         (insert-file-contents file))
-       (string-match-p "​" (buffer-string))))
-    (delete-file file) (delete-file orig))
-)
+    (kf-save file (kf-make-table (list (list 'fundamental-mode weird 1))) t)
+    (should (= 8 (kf-disk-get file (cons 'fundamental-mode weird))))
+    (should (string-match-p "​" (kf-file-string (concat file ".log"))))
+    (delete-file file) (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-failed-write-keeps-the-deltas ()
-  "a failed write keeps the deltas and does not duplicate them"
-  (let*
-      ((file (kf-fixture)) (orig (kf-fixture))
-       (table (kf-make-table '((org-mode cmd-0 5)))))
-    (copy-file file orig t)
-    (cl-letf
-        (((symbol-function 'keyfreq--write-file)
-          (lambda (&rest _) (error "simulated disk full"))))
-      (kf-save file table t))
-    (should (equal 0 (car (kf-git-diff-size orig file))))
+  "A failed append keeps the deltas and returns nil."
+  (let* ((file (kf-fixture))
+         (log (concat file ".log"))
+         (table (kf-make-table '((org-mode cmd-0 5)))))
+    (copy-file file (concat file ".orig") t)
+    ;; A directory where the log belongs: the append cannot succeed.
+    (make-directory log t)
+    (should (null (kf-save file table t)))
     (should (= 5 (gethash '(org-mode . cmd-0) table)))
-    (kf-save file table t)
-    (should
-     (= (+ 5 (kf-get orig '(org-mode . cmd-0)))
-        (kf-get file '(org-mode . cmd-0))))
-    (delete-file file) (delete-file orig))
-)
-
-(ert-deftest keyfreq-persist-live-lock-blocks-a-non-mandatory-save ()
-  "a live lock blocks a non-mandatory save"
-  (let
-      ((file (kf-fixture)) (table (kf-make-table '((org-mode cmd-0 5)))))
-    (let ((keyfreq-file file) (keyfreq-file-lock (concat file ".lock")))
-      (write-region "1" nil keyfreq-file-lock nil 'nomessage)
-      (keyfreq-table-save table nil)
-      (should (= 5 (gethash '(org-mode . cmd-0) table)))
-      (should (= 1 (kf-get file '(org-mode . cmd-0))))
-      (ignore-errors (delete-file keyfreq-file-lock)))
-    (delete-file file))
-)
+    (should (= 1 (kf-get file '(org-mode . cmd-0))))
+    (delete-directory log t)
+    (should (kf-save file table t))
+    (should (= 0 (hash-table-count table)))
+    (should (= (+ 5 (kf-get file '(org-mode . cmd-0)))
+               (kf-disk-get file '(org-mode . cmd-0))))
+    (delete-file file) (delete-file (concat file ".orig"))
+    (ignore-errors (delete-file log))))
 
 (ert-deftest keyfreq-persist-empty-or-unparsable-file-is-regenerated ()
-  "an empty or unparsable file is regenerated"
+  "A garbage snapshot is left alone; the log is still authoritative."
   (let ((file (make-temp-file (expand-file-name "empty-" kf-tmp))))
     (kf-save file (kf-make-table '((org-mode cmd-0 4))) t)
-    (should (= 4 (kf-get file '(org-mode . cmd-0))))
+    (should (= 4 (kf-disk-get file '(org-mode . cmd-0))))
     (with-temp-file file (insert "garbage\n"))
     (kf-save file (kf-make-table '((org-mode cmd-0 2))) t)
-    (should (= 2 (kf-get file '(org-mode . cmd-0)))) (delete-file file))
-)
-
-(ert-deftest keyfreq-persist-full-rewrite-is-a-fixed-point ()
-  "full rewrite (incremental disabled) is a fixed point too"
-  (let*
-      ((file (kf-fixture)) (orig (kf-fixture))
-       (prev (make-temp-file (expand-file-name "prev-" kf-tmp)))
-       (keyfreq-incremental-save nil))
-    (copy-file file orig t)
-    (kf-save file (kf-make-table '((org-mode cmd-0 5))) t)
-    (should (= 6 (kf-get file '(org-mode . cmd-0))))
-    (should
-     (< (let ((d (kf-git-diff-size orig file))) (+ (car d) (cdr d))) 20))
-    (copy-file file prev t)
-    (kf-save file (kf-make-table '((org-mode cmd-3 7))) t)
-    (should
-     (< (let ((d (kf-git-diff-size prev file))) (+ (car d) (cdr d))) 20))
-    (delete-file file) (delete-file orig) (delete-file prev))
-)
+    (should (= 6 (kf-disk-get file '(org-mode . cmd-0))))
+    (delete-file file) (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-sort-file-keeps-every-entry ()
   "keyfreq-sort-file keeps every entry"
@@ -304,10 +261,8 @@
 )
 
 (ert-deftest keyfreq-persist-truncated-file-is-salvaged ()
-  "a truncated file is salvaged, not wiped"
-  (let*
-      ((file (make-temp-file (expand-file-name "trunc-" kf-tmp)))
-       (size nil))
+  "A truncated snapshot is salvaged on read, not wiped."
+  (let ((file (make-temp-file (expand-file-name "trunc-" kf-tmp))))
     (with-temp-file file
       (insert "(")
       (dotimes (i 500)
@@ -315,31 +270,22 @@
                (current-buffer))
         (insert "\n"))
       (insert "(("))
-    (setq size (file-attribute-size (file-attributes file)))
     (kf-save file (kf-make-table '((org-mode c0 5))) t)
-    (should (consp (kf-read-entries file)))
-    (should (= 500 (length (kf-read-entries file))))
-    (should (= 6 (kf-get file '(org-mode . c0))))
-    (should
-     (> (file-attribute-size (file-attributes file)) (* size 0.8)))
-    (should
-     (consp
-      (directory-files (file-name-directory file) t
-                       (concat
-                        (regexp-quote (file-name-nondirectory file))
-                        "\\.corrupt"))))
-    (dolist
-        (b
-         (directory-files (file-name-directory file) t
-                          (concat
-                           (regexp-quote (file-name-nondirectory file))
-                           "\\.corrupt")))
+    (should (= 500 (length (car (keyfreq--read-counts file)))))
+    (should (= 6 (kf-disk-get file '(org-mode . c0))))
+    (should (consp (directory-files
+                    (file-name-directory file) t
+                    (concat (regexp-quote (file-name-nondirectory file))
+                            "\\.corrupt"))))
+    (dolist (b (directory-files (file-name-directory file) t
+                                (concat (regexp-quote (file-name-nondirectory file))
+                                        "\\.corrupt")))
       (delete-file b))
-    (delete-file file))
-)
+    (delete-file file)))
+
 
 (ert-deftest keyfreq-persist-unterminated-file-is-repaired ()
-  "a file without a closing paren is repaired, nothing is written outside the list"
+  "A snapshot without a closing paren is read up to its last entry."
   (let ((file (make-temp-file (expand-file-name "noclose-" kf-tmp))))
     (with-temp-file file
       (insert "(\n((org-mode . org-return) . 10)\n;; trailing comment\n"))
@@ -347,45 +293,38 @@
              (kf-make-table
               '((org-mode brand-new 3) (org-mode org-return 1)))
              t)
-    (should (consp (kf-read-entries file)))
-    (should (= 3 (kf-get file '(org-mode . brand-new))))
-    (should (= 11 (kf-get file '(org-mode . org-return))))
-    (dolist
-        (b
-         (directory-files (file-name-directory file) t
-                          (concat
-                           (regexp-quote (file-name-nondirectory file))
-                           "\\.corrupt")))
+    (should (= 3 (kf-disk-get file '(org-mode . brand-new))))
+    (should (= 11 (kf-disk-get file '(org-mode . org-return))))
+    (dolist (b (directory-files (file-name-directory file) t
+                                (concat (regexp-quote (file-name-nondirectory file))
+                                        "\\.corrupt")))
       (delete-file b))
-    (delete-file file))
-)
+    (delete-file file) (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-file-modes-are-preserved ()
-  "file modes: new files get 0644, existing modes are preserved"
-  (let
-      ((new
-        (expand-file-name (format "mode-new-%d.log" (random 100000))
-                          kf-tmp))
-       (old
-        (expand-file-name (format "mode-old-%d.log" (random 100000))
-                          kf-tmp)))
+  "Compaction preserves the snapshot's mode; the log gets the default."
+  (let ((new (expand-file-name (format "mode-new-%d.log" (random 100000))
+                               kf-tmp))
+        (old (expand-file-name (format "mode-old-%d.log" (random 100000))
+                               kf-tmp)))
     (ignore-errors (delete-file new))
     (kf-save new (kf-make-table '((org-mode cmd-0 1))) t)
-    (should (= 420 (logand 511 (file-modes new))))
+    (should (= 420 (logand 511 (file-modes (concat new ".log")))))
     (with-temp-file old (insert "(\n((org-mode . org-return) . 1)\n)"))
     (set-file-modes old 384)
     (kf-save old (kf-make-table '((org-mode org-return 1))) t)
-    (should (= 384 (logand 511 (file-modes old)))) (delete-file new)
-    (delete-file old))
-)
+    (should (keyfreq--log-compact))
+    (should (= 384 (logand 511 (file-modes old))))
+    (should (= 2 (kf-disk-get old '(org-mode . org-return))))
+    (delete-file new) (delete-file (concat new ".log"))
+    (delete-file old)))
 
 (ert-deftest keyfreq-persist-every-save-writes-the-daily-file ()
   "每一笔保存同时写入当天的日文件"
-  (let*
-      ((dir (make-temp-file "keyfreq-days-" t))
-       (file (expand-file-name "keyfreq-log" dir))
-       (keyfreq-daily-directory (expand-file-name "days" dir))
-       (keyfreq-file file) (keyfreq-file-lock (concat file ".lock")))
+  (let* ((dir (make-temp-file "keyfreq-days-" t))
+         (file (expand-file-name "keyfreq-log" dir))
+         (keyfreq-daily-directory (expand-file-name "days" dir))
+         (keyfreq-file file) (keyfreq-file-lock (concat file ".lock")))
     (setq keyfreq--rollup-dirty nil)
     (with-temp-file file (insert "(((org-mode . cmd-0) . 100)\n)"))
     (keyfreq-table-save
@@ -394,12 +333,11 @@
     (should (file-exists-p (keyfreq--daily-baseline)))
     (should (= 7 (kf-get (keyfreq--daily-file) '(org-mode . cmd-0))))
     (should (= 2 (kf-get (keyfreq--daily-file) '(org-mode . cmd-new))))
-    (should (= 107 (kf-get file '(org-mode . cmd-0))))
+    (should (= 1 (length (car (keyfreq--log-read (concat file ".log"))))))
+    (should (= 107 (kf-disk-get file '(org-mode . cmd-0))))
     (should (= 7 (gethash '(org-mode . cmd-0) (keyfreq--range-table 1))))
-    (should
-     (= 7 (gethash '(org-mode . cmd-0) (keyfreq--range-table 30))))
-    (delete-directory dir t))
-)
+    (should (= 7 (gethash '(org-mode . cmd-0) (keyfreq--range-table 30))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-rollup-rebuilt-from-baseline-and-days ()
   "汇总可以从基线加日文件重建"
@@ -418,85 +356,57 @@
 )
 
 (ert-deftest keyfreq-persist-no-daily-archive-behaves-as-before ()
-  "关闭日归档时行为与以前一致"
-  (let*
-      ((dir (make-temp-file "keyfreq-days-" t))
-       (file (expand-file-name "keyfreq-log" dir))
-       (keyfreq-daily-directory (expand-file-name "days" dir))
-       (keyfreq-daily-archive nil) (keyfreq-file file)
-       (keyfreq-file-lock (concat file ".lock")))
+  "With the daily archive off the log is still written and readable."
+  (let* ((dir (make-temp-file "keyfreq-days-" t))
+         (file (expand-file-name "keyfreq-log" dir))
+         (keyfreq-daily-directory (expand-file-name "days" dir))
+         (keyfreq-daily-archive nil) (keyfreq-file file)
+         (keyfreq-file-lock (concat file ".lock")))
     (setq keyfreq--rollup-dirty nil) (with-temp-file file (insert "()"))
-    (keyfreq-table-save (kf-make-table '((org-mode cmd-0 4))) t)
+    (should (keyfreq-table-save (kf-make-table '((org-mode cmd-0 4))) t))
     (should (not (file-exists-p keyfreq-daily-directory)))
-    (should (= 4 (kf-get file '(org-mode . cmd-0))))
-    (delete-directory dir t))
-)
-
-(ert-deftest keyfreq-persist-no-daily-archive-failed-rollup-keeps-deltas ()
-  "关闭日归档且汇总写入失败时保留增量"
-  (let*
-      ((dir (make-temp-file "keyfreq-no-archive-" t))
-       (file (expand-file-name "keyfreq-log" dir)) (keyfreq-file file)
-       (keyfreq-file-lock (concat file ".lock"))
-       (keyfreq-daily-archive nil)
-       (table (kf-make-table '((org-mode cmd-0 4)))))
-    (setq keyfreq--rollup-dirty nil) (with-temp-file file (insert "()"))
-    (cl-letf
-        (((symbol-function 'keyfreq--write-rollup)
-          (lambda (_pending) nil)))
-      (keyfreq--save-locked table))
-    (should (= 4 (gethash '(org-mode . cmd-0) table)))
-    (keyfreq-table-save table t)
-    (should (= 4 (kf-get file '(org-mode . cmd-0))))
-    (should (zerop (hash-table-count table))) (delete-directory dir t))
-)
+    (should (= 4 (kf-disk-get file '(org-mode . cmd-0))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-keys-are-recorded-and-merged-in-place ()
-  "按键会被单独记录，且第二次保存原地合并"
-  (let*
-      ((dir (make-temp-file "keyfreq-keys-" t))
-       (file (expand-file-name "keyfreq-log" dir))
-       (keyfreq-daily-directory (expand-file-name "days" dir))
-       (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
-       (keyfreq-record-keys t) (keyfreq-key-file nil)
-       (keyfreq-key-table (make-hash-table :test 'equal)))
+  "Keys ride in the log, reach the pending table on load, and .keys after compaction."
+  (let* ((dir (make-temp-file "keyfreq-keys-" t))
+         (file (expand-file-name "keyfreq-log" dir))
+         (keyfreq-daily-directory (expand-file-name "days" dir))
+         (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
+         (keyfreq-record-keys t) (keyfreq-key-file nil)
+         (keyfreq-record-prompts nil)
+         (keyfreq-key-table (make-hash-table :test 'equal)))
     (setq keyfreq--rollup-dirty nil)
     (with-temp-file file (insert "(((org-mode . org-return) . 100)\n)"))
     (dotimes (_ 2)
       (setq major-mode 'org-mode real-last-command 'org-return
             keyfreq--last-keys "RET")
       (keyfreq--record-keys))
-    (should
-     (= 2 (gethash (list 'org-mode 'org-return "RET") keyfreq-key-table)))
-    (keyfreq-table-save (kf-make-table '((org-mode org-return 2))) t)
-    (should (file-exists-p (concat file ".keys")))
-    (should
-     (= 2
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--read-file-entries (concat file ".keys")))))
-    (let ((lines (kf-lines (concat file ".keys"))))
-      (setq major-mode 'org-mode real-last-command 'org-return
-            keyfreq--last-keys "RET")
-      (keyfreq--record-keys)
-      (keyfreq-table-save (kf-make-table '((org-mode org-return 1))) t)
-      (should
-       (= (length lines) (length (kf-lines (concat file ".keys")))))
-      (should
-       (= 3
-          (gethash (list 'org-mode 'org-return "RET")
-                   (keyfreq--read-file-entries (concat file ".keys"))))))
-    (delete-directory dir t))
-)
+    (should (= 2 (gethash (list 'org-mode 'org-return "RET") keyfreq-key-table)))
+    (should (keyfreq-table-save (kf-make-table '((org-mode org-return 2))) t))
+    (should (= 1 (length (car (keyfreq--log-read (concat file ".log"))))))
+    (let ((keyfreq-table (make-hash-table :test 'equal))
+          (keyfreq-key-table (make-hash-table :test 'equal)))
+      (keyfreq-table-load keyfreq-table)
+      (should (= 2 (gethash (list 'org-mode 'org-return "RET")
+                            keyfreq-key-table)))
+      (should (= 102 (gethash (cons 'org-mode 'org-return) keyfreq-table)))
+      (should (keyfreq--log-compact))
+      (should (= 2 (gethash (list 'org-mode 'org-return "RET")
+                            (keyfreq--read-file-entries (concat file ".keys")))))
+      (should (zerop (gethash (list 'org-mode 'org-return "RET")
+                              keyfreq-key-table 0))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-keys-are-archived-per-day-with-counters ()
-  "按键与计数一起按天归档"
-  (let*
-      ((dir (make-temp-file "keyfreq-keydays-" t))
-       (file (expand-file-name "keyfreq-log" dir))
-       (keyfreq-daily-directory (expand-file-name "days" dir))
-       (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
-       (keyfreq-record-keys t) (keyfreq-key-file nil)
-       (keyfreq-key-table (make-hash-table :test 'equal)))
+  "Keys are archived per day on save and folded into .keys on compaction."
+  (let* ((dir (make-temp-file "keyfreq-keydays-" t))
+         (file (expand-file-name "keyfreq-log" dir))
+         (keyfreq-daily-directory (expand-file-name "days" dir))
+         (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
+         (keyfreq-record-keys t) (keyfreq-key-file nil)
+         (keyfreq-key-table (make-hash-table :test 'equal)))
     (setq keyfreq--rollup-dirty nil)
     (with-temp-file file (insert "(((org-mode . org-return) . 100)\n)"))
     (setq major-mode 'org-mode real-last-command 'org-return
@@ -504,56 +414,43 @@
     (keyfreq--record-keys)
     (keyfreq-table-save (kf-make-table '((org-mode org-return 1))) t)
     (should (file-exists-p (keyfreq--key-daily-file)))
-    (should
-     (equal (file-name-base (keyfreq--daily-file))
-            (file-name-base (keyfreq--key-daily-file))))
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--read-file-entries (keyfreq--key-daily-file)))))
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--read-file-entries (concat file ".keys")))))
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--range-key-table 1))))
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--range-key-table 30))))
-    (delete-directory dir t))
-)
+    (should (equal (file-name-base (keyfreq--daily-file))
+                   (file-name-base (keyfreq--key-daily-file))))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--read-file-entries (keyfreq--key-daily-file)))))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--range-key-table 1))))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--range-key-table 30))))
+    (should (keyfreq--log-compact))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--read-file-entries (concat file ".keys")))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-failed-key-archive-keeps-deltas-in-memory ()
-  "日按键归档失败时增量留在内存里"
-  (let*
-      ((dir (make-temp-file "keyfreq-keydays-fail-" t))
-       (file (expand-file-name "keyfreq-log" dir))
-       (keyfreq-daily-directory (expand-file-name "days" dir))
-       (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
-       (keyfreq-record-keys t) (keyfreq-key-file nil)
-       (keyfreq-key-table (make-hash-table :test 'equal)))
+  "A failed key archive leaves a leftover, not a lost or doubled counter."
+  (let* ((dir (make-temp-file "keyfreq-keydays-fail-" t))
+         (file (expand-file-name "keyfreq-log" dir))
+         (keyfreq-daily-directory (expand-file-name "days" dir))
+         (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
+         (keyfreq-record-keys t) (keyfreq-key-file nil)
+         (keyfreq--archive-keys-pending nil)
+         (keyfreq-key-table (make-hash-table :test 'equal)))
     (setq keyfreq--rollup-dirty nil)
     (with-temp-file file (insert "(((org-mode . org-return) . 1)\n)"))
     (setq major-mode 'org-mode real-last-command 'org-return
           keyfreq--last-keys "RET")
     (keyfreq--record-keys)
-    (cl-letf
-        (((symbol-function 'keyfreq--archive-day-keys)
-          (lambda (_pending) (error "disk is full"))))
-      (keyfreq--save-locked (kf-make-table '((org-mode org-return 1)))))
-    (should
-     (= 1 (gethash (list 'org-mode 'org-return "RET") keyfreq-key-table)))
-    (should (not (file-exists-p (concat file ".keys"))))
-    (keyfreq-table-save (kf-make-table '((org-mode org-return 1))) t)
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--read-file-entries (concat file ".keys")))))
-    (delete-directory dir t))
-)
+    (cl-letf (((symbol-function 'keyfreq--archive-day-keys)
+               (lambda (_pending) (error "disk is full"))))
+      (should (keyfreq-table-save (kf-make-table '((org-mode org-return 1))) t)))
+    (should (hash-table-p keyfreq--archive-keys-pending))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          keyfreq--archive-keys-pending 0)))
+    (should (keyfreq--log-compact))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--read-file-entries (concat file ".keys")))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-no-key-file-when-recording-is-off ()
   "关闭记录时不会产生按键文件"
@@ -656,47 +553,45 @@
 )
 
 (ert-deftest keyfreq-persist-damaged-key-file-is-backed-up-and-rewritten ()
-  "损坏的按键文件会被备份并重写，而不是永远失败"
-  (let*
-      ((dir (make-temp-file "keyfreq-keysbad-" t))
-       (file (expand-file-name "keyfreq-log" dir)) (keyfreq-file file)
-       (keyfreq-file-lock (concat file ".lock")) (keyfreq-record-keys t)
-       (keyfreq-key-file nil)
-       (keyfreq-key-table (make-hash-table :test 'equal)))
+  "A damaged .keys is copied aside before the fold overwrites it."
+  (let* ((dir (make-temp-file "keyfreq-keysbad-" t))
+         (file (expand-file-name "keyfreq-log" dir)) (keyfreq-file file)
+         (keyfreq-file-lock (concat file ".lock")) (keyfreq-record-keys t)
+         (keyfreq-key-file nil)
+         (keyfreq-key-table (make-hash-table :test 'equal)))
     (setq keyfreq--rollup-dirty nil) (with-temp-file file (insert "()"))
     (with-temp-file (concat file ".keys") (insert "not-a-list"))
     (setq major-mode 'org-mode real-last-command 'org-return
           keyfreq--last-keys "RET")
     (keyfreq--record-keys)
     (keyfreq-table-save (kf-make-table '((org-mode org-return 1))) t)
-    (should
-     (= 1
-        (gethash (list 'org-mode 'org-return "RET")
-                 (keyfreq--read-file-entries (concat file ".keys")))))
-    (should
-     (consp
-      (directory-files (file-name-directory file) t
-                       (concat
-                        (regexp-quote
-                         (file-name-nondirectory (concat file ".keys")))
-                        "\\.corrupt"))))
-    (delete-directory dir t))
-)
+    (should (keyfreq--log-compact))
+    (should (= 1 (gethash (list 'org-mode 'org-return "RET")
+                          (keyfreq--read-file-entries (concat file ".keys")))))
+    (should (consp (directory-files
+                    (file-name-directory file) t
+                    (concat (regexp-quote
+                             (file-name-nondirectory (concat file ".keys")))
+                            "\\.corrupt"))))
+    (delete-directory dir t)))
 
 (ert-deftest keyfreq-persist-mustsave-gives-up-on-a-live-lock ()
-  "mustsave 遇到活锁会按时放弃，不再无限等待"
-  (let*
-      ((file (kf-fixture)) (table (kf-make-table '((org-mode cmd-0 5))))
-       (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
-       (holder (start-process "keyfreq-test-lock" nil "sleep" "5")))
+  "A live lock no longer blocks a save: only compaction waits for it."
+  (let* ((file (kf-fixture)) (table (kf-make-table '((org-mode cmd-0 5))))
+         (keyfreq-file file) (keyfreq-file-lock (concat file ".lock"))
+         (holder (start-process "keyfreq-test-lock" nil "sleep" "5")))
     (write-region (number-to-string (process-id holder)) nil
                   keyfreq-file-lock nil 'nomessage)
-    (let ((keyfreq-lock-retries 2)) (keyfreq-table-save table t))
-    (should (= 5 (gethash '(org-mode . cmd-0) table)))
-    (should (= 1 (kf-get file '(org-mode . cmd-0))))
+    ;; The append is O_APPEND and needs no lock, so the counters land.
+    (should (keyfreq-table-save table t))
+    (should (zerop (hash-table-count table)))
+    (should (= (+ 5 (kf-get file '(org-mode . cmd-0)))
+               (kf-disk-get file '(org-mode . cmd-0))))
+    ;; Compaction is the part that needs the lock, and it declines.
+    (should (null (keyfreq--log-compact)))
     (delete-process holder)
-    (ignore-errors (delete-file keyfreq-file-lock)) (delete-file file))
-)
+    (ignore-errors (delete-file keyfreq-file-lock)) (delete-file file)
+    (ignore-errors (delete-file (concat file ".log")))))
 
 (ert-deftest keyfreq-persist-rebuild-and-sort-hold-the-lock ()
   "重建与排序在读写期间持锁并校验所有权"
@@ -987,7 +882,7 @@
          (keyfreq--month-file (substring (keyfreq--daily-date 150) 0 7))
          '(org-mode . next-line))))
     (should (= 5 (kf-get (keyfreq--daily-file) '(org-mode . next-line))))
-    (should (= 105 (kf-get file '(org-mode . next-line))))
+    (should (= 105 (kf-disk-get file '(org-mode . next-line))))
     (should (equal keyfreq--compact-attempt (keyfreq--daily-date)))
     (kf-day keyfreq-daily-directory (keyfreq--daily-date 160) 9)
     (keyfreq-table-save (kf-make-table '((org-mode next-line 1))) t)

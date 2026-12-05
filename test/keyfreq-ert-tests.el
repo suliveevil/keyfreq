@@ -16,7 +16,6 @@
 ;; loaded when the tests run, which is too late for the compiler.
 (defvar keyfreq--excluded-filter)
 (defvar keyfreq--excluded-filter-for)
-(defvar keyfreq--key-rollup-pending)
 (defvar keyfreq--last-keys)
 (defvar keyfreq--last-mode)
 (defvar keyfreq--prompt-advised)
@@ -202,44 +201,47 @@ on every single key press."
 ;;; ------------------------------------------------------------------
 
 (ert-deftest keyfreq-ert-key-archive-is-not-counted-twice ()
-  "A failed patch of the all-time key file must not double today's archive.
+  "A crash after the snapshot but before the aside is deleted must not
+double the counters on the next load.
 
-Once the deltas are in today's archive they leave `keyfreq-key-table' and
-wait in `keyfreq--key-rollup-pending', so a retry patches the all-time
-file instead of adding the same presses to the day a second time."
+Compaction names the aside in the snapshot header before deleting it.
+A reader that ignored the header would replay records the snapshot
+already holds, and every press in the window would count twice."
   (let* ((dir (kert-fresh-dir "keys-rollup"))
          (keyfreq-file (expand-file-name "freq.log" dir))
          (keyfreq-key-file (expand-file-name "freq.log.keys" dir))
          (keyfreq-file-lock (concat keyfreq-file ".lock"))
          (keyfreq-daily-directory (expand-file-name "days" dir))
-         (keyfreq-daily-archive t)
-         (keyfreq-daily-retention nil)
-         (keyfreq-monthly-retention nil)
+         (keyfreq-daily-archive nil)
          (keyfreq-record-keys t)
          (keyfreq-excluded-commands nil)
          (keyfreq-excluded-regexp nil)
          (keyfreq--excluded-filter nil)
          (keyfreq--excluded-filter-for 'keyfreq--unset)
-         (keyfreq--key-rollup-pending nil)
          (keyfreq-key-table (make-hash-table :test 'equal))
          (entry (list 'org-mode 'next-line "C-n")))
     (puthash entry 1 keyfreq-key-table)
-    (cl-letf (((symbol-function 'keyfreq--merge-key-file)
-               (lambda (_pending) (error "simulated failure"))))
-      (keyfreq--save-keys)
-      (keyfreq--save-keys)
-      (keyfreq--save-keys))
-    (should (= 1 (kert-count (keyfreq--key-daily-file) entry)))
-    (should (zerop (hash-table-count keyfreq-key-table)))
-    ;; the deltas are still owed to the all-time file, not lost
-    (should (= 1 (gethash entry keyfreq--key-rollup-pending 0)))))
+    (should (keyfreq-table-save (kert-table '((org-mode forward-char 1))) t))
+    ;; The snapshot lands, then the process dies before the aside is removed.
+    (let ((real-delete (symbol-function 'delete-file)))
+      (cl-letf (((symbol-function 'delete-file)
+                 (lambda (file &rest args)
+                   (unless (string-match-p "compacting-" file)
+                     (apply real-delete file args)))))
+        (keyfreq--log-compact)))
+    (should (directory-files dir nil "compacting-"))
+    (let ((table (make-hash-table :test 'equal)))
+      (keyfreq-table-load table)
+      (should (= 1 (gethash '(org-mode . forward-char) table 0))))
+    (should (= 1 (kert-count keyfreq-key-file entry)))))
 
 (ert-deftest keyfreq-ert-fully-excluded-session-still-writes-the-keys ()
   "An empty counter table must not strand the recorded keys in memory.
 
 `keyfreq-table-save' used to return early when nothing in the counter
 table was writable, which left `keyfreq-key-table' growing for the whole
-session."
+session.  The log now carries the key rows even when every counter is
+excluded, and a reload folds them back into the `.keys' file."
   (let* ((dir (kert-fresh-dir "all-excluded"))
          (keyfreq-file (expand-file-name "freq.log" dir))
          (keyfreq-key-file (expand-file-name "freq.log.keys" dir))
@@ -259,12 +261,17 @@ session."
          (entry (list 'fundamental-mode 'next-line "C-n")))
     (puthash '(fundamental-mode . self-insert-command) 5 keyfreq-table)
     (puthash entry 2 keyfreq-key-table)
-    (keyfreq-table-save keyfreq-table t)
+    (should (keyfreq-table-save keyfreq-table t))
     (should (zerop (hash-table-count keyfreq-table)))
-    (should (zerop (hash-table-count keyfreq-key-table)))
-    (should (file-exists-p keyfreq-key-file))
-    (should (= 2 (kert-count keyfreq-key-file entry)))))
-
+    ;; The keys are pending until a fold puts them in the sidecar, but
+    ;; every one of them is already in the log.
+    (should (= 2 (gethash entry keyfreq--key-logged 0)))
+    (should (cl-some (lambda (record) (gethash "k" record))
+                     (car (keyfreq--log-read (keyfreq--log-path)))))
+    (let ((table (make-hash-table :test 'equal)))
+      (keyfreq-table-load table)
+      (should (= 2 (gethash entry keyfreq-key-table 0)))
+      (should (= 0 (gethash '(fundamental-mode . self-insert-command) table 0))))))
 
 ;;; ------------------------------------------------------------------
 ;;; Compaction
@@ -448,7 +455,7 @@ advising both would count the event for each layer."
       (keyfreq--disable-prompt-advice))))
 
 (ert-deftest keyfreq-ert-dirty-rollup-is-repaired-without-new-presses ()
-  "A failed rollup write must be repaired by the next save, even an idle one."
+  "A failed archive write must be retried by the next save, even an idle one."
   (let* ((dir (kert-fresh-dir "dirty-rollup"))
          (keyfreq-file (expand-file-name "freq.log" dir))
          (keyfreq-file-lock (concat keyfreq-file ".lock"))
@@ -457,18 +464,20 @@ advising both would count the event for each layer."
          (keyfreq-daily-archive t)
          (keyfreq-table (make-hash-table :test 'equal))
          (keyfreq-key-table (make-hash-table :test 'equal))
-         (keyfreq--rollup-dirty nil))
+         (keyfreq--archive-pending nil))
     (puthash '(org-mode . forward-char) 1 keyfreq-table)
-    ;; the archive reaches the disk, the rollup does not
-    (cl-letf (((symbol-function 'keyfreq--write-rollup)
-               (lambda (_pending) nil)))
-      (keyfreq-table-save keyfreq-table t))
-    (should keyfreq--rollup-dirty)
+    ;; the log lands, the daily view does not
+    (cl-letf (((symbol-function 'keyfreq--archive-day)
+               (lambda (_pending) (error "simulated archive failure"))))
+      (should (keyfreq-table-save keyfreq-table t)))
     (should (zerop (hash-table-count keyfreq-table)))
-    ;; nothing new was counted; the idle autosave must still repair the rollup
+    (should (= 1 (gethash '(org-mode . forward-char) keyfreq--archive-pending 0)))
+    (should-not (file-exists-p (keyfreq--daily-file 0)))
+    ;; nothing new was counted; the idle autosave must still write the view
     (keyfreq-table-save keyfreq-table t)
-    (should-not keyfreq--rollup-dirty)
-    (should (= 1 (kert-count keyfreq-file '(org-mode . forward-char))))))
+    (should (zerop (hash-table-count keyfreq--archive-pending)))
+    (should (= 1 (kert-count (keyfreq--daily-file 0)
+                             '(org-mode . forward-char))))))
 
 (ert-deftest keyfreq-ert-damaged-daily-archive-does-not-block-saving ()
   "A truncated day archive is salvaged and rewritten instead of blocking."
@@ -507,7 +516,14 @@ advising both would count the event for each layer."
          (keyfreq-table (kert-table '((org-mode forward-char 1)))))
     (kert-write real "()")
     (make-symbolic-link real link)
-    (keyfreq-table-save keyfreq-table t)
+    ;; A save only appends to the log and leaves the snapshot alone.
+    (should (keyfreq-table-save keyfreq-table t))
+    (should (file-symlink-p link))
+    (should (equal "()" (with-temp-buffer
+                          (insert-file-contents real)
+                          (buffer-string))))
+    ;; Compaction rewrites the snapshot through the link, not over it.
+    (should (keyfreq--log-compact))
     (should (file-symlink-p link))
     (should (= 1 (kert-count real '(org-mode . forward-char))))))
 
@@ -516,16 +532,26 @@ advising both would count the event for each layer."
   (let* ((dir (kert-fresh-dir "keys-off"))
          (keyfreq-file (expand-file-name "freq.log" dir))
          (keyfreq-file-lock (concat keyfreq-file ".lock"))
-         (keyfreq-key-file nil)
+         (keyfreq-key-file (expand-file-name "freq.log.keys" dir))
          (keyfreq-daily-archive nil)
          (keyfreq-record-keys nil)
          (keyfreq-table (make-hash-table :test 'equal))
-         (keyfreq-key-table (make-hash-table :test 'equal)))
-    (puthash (list 'org-mode 'org-return "RET") 1 keyfreq-key-table)
-    (keyfreq-table-save keyfreq-table t)
-    (should (zerop (hash-table-count keyfreq-key-table)))
-    (should (= 1 (kert-count (keyfreq--key-file)
-                             (list 'org-mode 'org-return "RET"))))))
+         (keyfreq-key-table (make-hash-table :test 'equal))
+         (entry (list 'org-mode 'org-return "RET")))
+    (puthash entry 1 keyfreq-key-table)
+    (should (keyfreq-table-save keyfreq-table t))
+    (should (= 1 (gethash entry keyfreq--key-logged 0)))
+    ;; The pending row reached the durable log, and the next reader
+    ;; turns it into the `.keys' entry it was always meant to be.
+    (should (cl-some (lambda (record) (gethash "k" record))
+                     (car (keyfreq--log-read (keyfreq--log-path)))))
+    (let ((table (make-hash-table :test 'equal)))
+      (keyfreq-table-load table)
+      (should (= 1 (gethash entry keyfreq-key-table 0))))
+    ;; A fold is what turns the log row into a sidecar line.
+    (should (keyfreq--log-compact))
+    (should (file-exists-p keyfreq-key-file))
+    (should (= 1 (kert-count keyfreq-key-file entry)))))
 
 (ert-deftest keyfreq-ert-stale-last-keys-do-not-survive-record-keys-off ()
   "Keys from before the option was turned off must not be paired later."

@@ -9,8 +9,8 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 | # | 状态机 | 状态变量 | 持久化位置 | TLA+ 模块 |
 |---|--------|----------|------------|-----------|
 | A | 按键采集 | `keyfreq--last-keys`、`keyfreq--last-mode`、`keyfreq-table`、`keyfreq-key-table` | 内存，保存时落盘 | `KeyfreqCapture.tla` |
-| B | 保存事务 | `keyfreq-table`、`keyfreq-key-table`、`keyfreq--key-rollup-pending`、`keyfreq--rollup-dirty` | 日归档、`.keys` 日归档、总表、`.keys` 总表 | `KeyfreqStore.tla` |
-| C | 文件锁 | 锁文件是否存在、锁内 PID、本进程 PID | `<keyfreq-file>.lock` | `KeyfreqLock.tla` |
+| B | 保存事务 | `keyfreq-table`、`keyfreq-key-table`、`keyfreq-char-table`、`--char-logged`、`--archive-pending` | 追加日志、快照、日归档、`.keys` | `KeyfreqStore.tla` |
+| C | 压缩锁 | 锁文件是否存在、锁内 PID、本进程 PID | `<keyfreq-file>.lock` | `KeyfreqLock.tla` |
 | D | 模式生命周期 | `keyfreq-mode`、`keyfreq-autosave-mode`、钩子、timer、advice | 进程内 | `verify/py/` 的 `KeyfreqModes` |
 | E | 归档分层与压缩 | 日/月/年归档、`.compact` 暂存区、`.old` 文件 | `keyfreq-daily-directory` | `KeyfreqCompact.tla` |
 | F | 报告周期 | 内存表、日归档、月归档、年归档 | 只读 | 随机属性测试：年快照互斥且求和等于归档总量 |
@@ -49,67 +49,66 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ---
 
-## B. 保存事务
+## B. 保存事务：日志 + 快照
 
-代码锚点：`keyfreq-table-save`（2482）、`keyfreq--save-locked`（2391）、`keyfreq--save-keys`（488）、`keyfreq--archive-day`（1060）、`keyfreq--write-rollup`（2375）、`keyfreq--nothing-to-save-p`（2472）。
+代码锚点：`keyfreq-table-save`（3196）、`keyfreq--log-append`（2580）、`keyfreq--log-replay-into`（2760）、`keyfreq--log-compact`（2799）、`keyfreq--log-compact-1`（2740）、`keyfreq--log-fold`（2671）、`keyfreq--archive-logged-deltas`（3258）、`keyfreq--log-maintenance`（3220）。
 
 状态：
 
-- `table`：尚未归档的计数增量。
-- `key-table`：尚未归档的按键增量。
-- `key-rollup-pending`：已进日归档、但尚未并进 `.keys` 总表的增量。
-- `rollup-dirty`：总表已知落后于日归档时，记录总表的绝对路径。
-- 磁盘四层：日归档（权威）、`.keys` 日归档、总表（物化视图）、`.keys` 总表。
+- `table`：尚未写进日志的计数增量。
+- `key-table`：已按、但尚未折进 `.keys` 的按键增量；日志里的 key 行在折进 `.keys` 后从这里逐条减去。
+- `char-table` 与 `--char-logged`：字符累计值，以及“已写进日志”的副本；两者之差就是本次要追加的字符增量。
+- `--archive-pending` / `--archive-keys-pending`：已进日志、但日归档写失败的增量，下次保存补写。
+- 磁盘三层：**日志**（唯一权威、只追加）、**快照**（`keyfreq-file`，仅在压缩时重写）、**日归档 / `.keys`**（物化视图，additive）。
 
 转移：
 
 | 触发 | 守卫 | 动作 |
 |------|------|------|
-| autosave / `kill-emacs` / `keyfreq-save-now` | 有计数、有按键、有待重试的 key rollup，或 `rollup-dirty` 为真 | 进入保存 |
-| 进入保存 | 文件锁可用 | 加锁；否则 `mustsave` 有限重试，非强制保存直接放弃 |
-| 加锁后 | `rollup-dirty` 为真 | 先从日归档重建总表；失败只报错，继续 |
-| 加锁后 | 今天还没尝试过压缩，且配置了保留期 | 尝试压缩一次；失败不阻塞保存，当天不再重试 |
-| 过滤后 `pending` 为空 | — | 清空 `table`，仍调用 `keyfreq--save-keys`，不让按键增量留在内存 |
-| 写日归档 | 成功 | 增量已持久化，可以清 `table` |
-| 写日归档 | 失败 | 保留 `table`，下次重试；绝不重复归档 |
-| 写 `.keys` 日归档 | 成功 | 清 `key-table`，把增量挪进 `key-rollup-pending` |
-| 写 `.keys` 日归档 | 失败 | 保留 `key-table`，下次重试 |
-| 写总表 | 成功 | 清 `rollup-dirty` |
-| 写总表 | 失败，但有日归档 | 设置 `rollup-dirty`，清 `table`（日归档已权威） |
-| 写总表 | 失败，且无日归档 | 保留 `table`，因为没有第二份副本 |
+| autosave / `kill-emacs` / `keyfreq-save-now` | 任何情况 | 先 `fast-flush`，再做每日维护（脏 rollup 重建、保留期压缩），**不取锁** |
+| 计算增量 | — | 计数差、字符差、按键差三份 delta |
+| 三份 delta 全为空 | 还有归档 leftover | 清空 `table`，重试 leftover，返回 t |
+| 三份 delta 全为空 | 无 leftover | 清空 `table`，返回 t |
+| 写日志 | 成功（一行 JSON 落到 `O_APPEND`） | 清空 `table`；写日归档（失败则留在 `--archive-pending`）；返回 t |
+| 写日志 | 失败 | `table` 原样保留，返回 nil；调用方不得宣称已保存 |
+| 日志行数 > `keyfreq-log-compact-records` | — | 尝试压缩；失败只报错 |
+| 压缩 | 日志不存在 | 直接 t |
+| 压缩 | 锁被他人持有 | 跳过，返回 nil（日志仍可读，不阻塞保存） |
+| 压缩持锁 | 日志存在 | ① `rename` 成 `<log>.compacting-<stamp>`；② 反复读 aside 直到大小稳定；③ `--log-fold` 写快照并在头部写下 `;; keyfreq-absorbed: <aside>`；④ 静置两轮 10 ms，只折入新增的尾部；⑤ 删除 aside |
 
 不变量：
 
-- **归档完整**：`日归档 + 内存增量 = 已接受按键`。
-- **干净的总表等于日归档**；脏标记存在时允许暂时落后，但最终必须修复。
-- **总表不领先于日归档**：写入顺序永远是日归档在前。
-- **脏 rollup 最终被修复**：即使没有新按键，空闲的 autosave 也要把 `dirty` 视为“有活要干”。
+- **持久等价**：`快照 + 活日志 + 未被快照点名的 aside + 内存 = 已接受按键`，在 rename 与写快照之间也成立。
+- **不重复计数**：快照头部点名的 aside 只删不回放；尾部增量只按“新增条数”折入，绝不整份重放。
+- **归档不领先**：日归档不会比“已接受按键”更多。
+- **崩溃只丢最后 2 秒**：日志落盘即返回 t，快照落后是常态而非故障。
+- **归档失败不影响返回值**：日志已经是权威副本，视图落后由 `--archive-pending` 下次补齐。
 
----
+## C. 压缩锁
 
-## C. 文件锁
+代码锚点：`keyfreq-file-owner`、`keyfreq-file-claim-lock`、`keyfreq--with-file-lock`、`keyfreq--log-compact`。
 
-代码锚点：`keyfreq-file-owner`（2086）、`keyfreq-file-claim-lock`（2099）、`keyfreq-file-release-lock`（2105）、`keyfreq-file-is-unlocked`（2110）、`keyfreq--with-file-lock`（2120）。
+锁的职责已经收缩：**只有压缩持锁**。保存只追加一行，两个 Emacs 在 `O_APPEND` 上的写会整行交错，不会互相覆盖，因此保存路径不排队、不重试、也不会因为“另一个 Emacs 开着”而放弃。
 
-状态：`未锁` / `本进程持有` / `其它活进程持有` / `锁内 PID 已死（陈旧锁）`。
+状态：`未锁` / `本进程持有` / `其它活进程持有` / `锁内 PID 已死或已被复用`。
 
 | 触发 | 守卫 | 动作 |
 |------|------|------|
-| 任何保存前 | 锁文件不存在 | 视为未锁 |
-| 任何保存前 | 锁文件存在，PID 在 `list-system-processes` 中，且不是本进程 | 视为他人持有 |
-| 任何保存前 | 锁文件存在，PID 不在进程表中 | 删除陈旧锁，再视为未锁 |
-| 认领 | 锁文件不存在 | 以 `excl` 原子创建并写入本进程 PID |
-| 认领后校验 | 锁内 PID 不等于本进程 | 放弃，`mustsave` 时有限重试 |
-| 释放 | 锁内 PID 等于本进程 | 删除锁文件；文件已被他人清掉时容忍缺失 |
+| 压缩前 | 锁文件不存在 | 视为未锁，进入认领 |
+| 压缩前 | PID 在进程表中且不是本进程，启动时间一致 | 视为他人持有，跳过压缩 |
+| 压缩前 | PID 不在进程表中，或启动时间不同（PID 被复用） | 删除陈旧锁，继续认领 |
+| 认领 | 锁文件不存在 | `write-region` 以 `excl` 创建，`create-lockfiles` 必须为 nil |
+| 认领失败 | 锁文件随后存在 | 返回 `'held`：他人持有 |
+| 认领失败 | 锁文件仍不存在 | 返回 `'failed`，错误原文存进 `keyfreq--lock-failure`；报错是“Cannot create … : <真实原因>”，绝不谎报成“not writable” |
+| 释放 | 锁内 PID 等于本进程 | 删除锁文件；已被他人清掉时容忍缺失 |
 | 释放 | 锁内 PID 不是本进程 | 不动他人的锁 |
 
 不变量：
 
-- **互斥**：两个活进程不会同时认为自己持有锁。
-- **锁文件必有记录所有者**（所有者可能已死，这正是陈旧锁回收的入口）。
-- **释放只清自己的锁**：无条件释放会让认领失败者删掉赢家的锁，随后第三个进程又能认领，互斥被破坏。
-
----
+- **互斥**：两个活进程不会同时认为自己持有锁（`KeyfreqLock.tla` 的 `MutualExclusion`）。
+- **压缩必持锁**：`compacting ⇒ held`（`CompactionImpliesHeld`）。
+- **锁文件必有所有者**；所有者可能已死，这正是陈旧锁回收的入口。
+- **保存从不因锁失败**：锁只影响压缩，锁被占用时最多让快照暂时落后。
 
 ## D. 模式生命周期
 
@@ -202,7 +201,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 | `M-x keyfreq-mode` | D | 两个模式的开关组合 | 装/摘钩子与 advice，关闭时落盘 |
 | 退出 Emacs | D → B → C | 退出钩子存在、锁可用 | 强制保存；锁忙有限重试 |
 | autosave timer 到期 | B → C | 有活要干 | 加锁保存；脏 rollup 也算有活 |
-| `M-x keyfreq-save-now` | B → C | 锁可用 | 强制保存 |
+| `M-x keyfreq-save-now` | B | 总有活 | 强制追加；日志落盘即返回 t |
 | `M-x keyfreq-compact-archives` | E → C | 保留期 ≥ 30 | 移动、写粗粒度归档、删除暂存 |
 | 打开报告页 | F → G | 周期/模式合法 | 从对应层汇总，不写盘 |
 | 切换周期/模式/排序 | G | 值在索引中 | 只重绘，不改数据 |
@@ -228,9 +227,10 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 把二者分开。flush 把游程物化成 `(mode command key-description)` 写入
 `keyfreq-key-table`，字符数写入 `keyfreq-char-table`。
 
-落盘仍是兼容的 sexp checkpoint（`keyfreq-file`），字符总数写在同一目录的
-`keyfreq-file.chars` 旁路文件；保存时覆盖为累计值，加载时合并。
-旧的统计文件不需要迁移，读取逻辑不变，因此历史计数不会丢失。
+落盘是“追加日志 + 压缩时写快照”：每次保存往 `<keyfreq-file>.log` 追加一行
+JSON，字符与按键都在同一行里；`.chars` / `.keys` 是压缩时从日志物化出来的
+视图。读取 = 快照 + 活日志 + 未被快照点名的 aside，旧快照格式不变，历史计数
+不需要迁移。
 
 ---
 
@@ -240,14 +240,15 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 |------|--------------|------|----------|
 | 旧版 `read-key` 被内外两层 advice 重复计数 | `Guard = FALSE` 时 `PromptCountedOnce` 违反 | 按 `subrp` 决定 advise 集合（`keyfreq--prompt-functions`），禁用时按记录列表精确移除 | `keyfreq-ert-prompt-key-is-counted-exactly-once`、`keyfreq-ert-old-read-key-is-not-advised-twice` |
 | 关闭 autosave 时误删 `keyfreq-mode` 的退出钩子 | 模式组合状态下的钩子引用丢失 | 仅当两个模式都关时才移除 | `keyfreq-ert-autosave-off-keeps-keyfreq-exit-flush` |
-| 脏 rollup 饥饿：无新计数时永不重建 | `RepairEnabled = FALSE` 时 `DirtyIsRepaired` 违反 | `keyfreq--nothing-to-save-p` 把脏 rollup 视为有活 | `keyfreq-ert-dirty-rollup-is-repaired-without-new-presses` |
+| 日归档失败后空闲保存不再重试 | 旧 `Save` 只在有 delta 时写 leftover | `--archive-logged-deltas` 先并入 delta、再只要 leftover 非空就写；“无事可做”分支也调用一次 | `keyfreq-ert-dirty-rollup-is-repaired-without-new-presses` |
 | 损坏的日归档永久阻塞保存 | 归档合并失败后每次重试都失败 | `keyfreq--merge-archive-file` 备份、抢救可读前缀、重写 | `keyfreq-ert-damaged-daily-archive-does-not-block-saving` |
 | 原子写把符号链接替换成普通文件 | 保存后链接消失 | `keyfreq--write-file` 写 `file-truename` | `keyfreq-ert-symlinked-keyfreq-file-stays-a-symlink` |
 | `keyfreq-show` 带参数时标签用当前 mode | 标签与实际统计不符 | 改用 `major-mode-symbol` | 由既有 show 测试覆盖 |
 | JSON 未固定编码 | 非 UTF-8 locale 下写出乱码 | 绑定 `coding-system-for-write` 为 `utf-8-unix` | 由既有 HTML 测试覆盖 |
 | 关闭 `record-keys` 后残留 `last-keys` 配错 | 重新打开后第一条命令配到旧键 | 关闭时置 `nil` | `keyfreq-ert-stale-last-keys-do-not-survive-record-keys-off` |
-| 关闭 `record-keys` 导致已记录键不落盘 | 关闭前的按键永远丢失 | `keyfreq--save-keys` 去掉外层门禁 | `keyfreq-ert-keys-recorded-before-the-option-was-off-are-saved` |
+| 关闭 `record-keys` 导致已记录键不落盘 | 关闭前的按键永远丢失 | key 行随每次保存进日志，压缩时才折进 `.keys` | `keyfreq-ert-keys-recorded-before-the-option-was-off-are-saved` |
 | 无条件释放锁可能删掉他人的锁 | `ReleaseMode = "any"` 时 `MutualExclusion` 违反 | 释放前校验锁内 PID；删除容忍文件已缺失 | `keyfreq-ert-release-lock-leaves-a-foreign-lock-alone` |
+| 压缩把同一 aside 读三轮、每轮都折 | 同一批记录被加两次 | 只读不折，最后读一次、折一次；再静置两轮只折新增尾部 | `keyfreq-ert-key-archive-is-not-counted-twice` |
 | 压缩 commit 用“加”而非“赋值” | `CommitMode = "add"` 时 `NoAccumulation` 违反 | 代码始终先读 `.old` 与暂存文件再赋值写目标 | 由 `KeyfreqCompact.tla` 验证；文件级行为由既有归档测试覆盖 |
 
 TLA+ 模型和 ERT 测试是两层证据：模型在有限状态空间里穷举交错，测试在真实 Emacs 里固定具体行为。模型通过不代表代码一定正确，但它把“所有可能的执行顺序”压到了可检查的规模。
@@ -255,7 +256,7 @@ TLA+ 模型和 ERT 测试是两层证据：模型在有限状态空间里穷举�
 ## 怎么验证
 
 ```sh
-./verify/run-checks.sh                  # ERT 三套 + 纯 Python 模型检验，不需要 Java
+./verify/run-checks.sh                  # ERT 六套 + 纯 Python 模型检验，不需要 Java
 python3 verify/py/modelcheck.py --trace # 只跑模型，打印反例路径
 TLA_JAR=/path/to/tla2tools.jar ./verify/run-tlc.sh   # 有 Java 时用 TLC 复核
 ```

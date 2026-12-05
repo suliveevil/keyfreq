@@ -76,7 +76,13 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'json)
+;; json.el is only the fallback for Emacsen older than 27: every call below
+;; goes to the C `json-serialize' when it exists, so the Lisp encoder would
+;; otherwise be 40 KB of dead code loaded at startup.
+(declare-function json-encode "json" (object))
+(declare-function json-encode-string "json" (string))
+(defvar json-encoding-pretty-print)
+(unless (fboundp 'json-serialize) (require 'json))
 
 ;; The `:set' functions of the options below run while this file is being
 ;; loaded, so they -- and the variables they touch -- have to be defined
@@ -90,13 +96,21 @@ empty or because one of its entries does not compile.")
   "The value of `keyfreq-excluded-regexp' the filter was built from.")
 
 (defun keyfreq--set-excluded-regexp (symbol value)
-  "Set SYMBOL to VALUE, refusing entries that are not valid regexps."
+  "Set SYMBOL to VALUE, refusing entries that would break counting.
+
+An entry that is not a valid regexp is refused.  So is one that matches
+the empty string, because `string-match-p' would then match every
+command name and keyfreq would record nothing -- the failure would look
+like the mode having stopped working, months after the option was set."
   (dolist (regexp value)
     (condition-case err
-        (string-match-p regexp "")
+        (string-match-p regexp "")      ; compile it: invalid ones signal
       (error
        (user-error "keyfreq-excluded-regexp: %S is not a valid regexp (%s)"
-                   regexp (error-message-string err)))))
+                   regexp (error-message-string err))))
+    (when (string-match-p regexp "")
+      (user-error "keyfreq-excluded-regexp: %S matches the empty string, which would exclude every command"
+                  regexp)))
   (set-default symbol value)
   (setq keyfreq--excluded-filter-for 'keyfreq--unset))
 
@@ -216,7 +230,12 @@ since the last time the frequencies were saved in `keyfreq-file'.")
 
 This runs on every keystroke, so the filter is built once per value of
 the option.  A value that does not compile is reported once and then
-ignored, which keeps a typo in the option from breaking every keypress."
+ignored, which keeps a typo in the option from breaking every keypress.
+
+A filter that matches the empty string is also refused: `string-match-p'
+would match every command name with it -- an empty element in the list,
+or a stray `^', would stop keyfreq recording anything at all, and that
+looks exactly like the mode being broken."
   (unless (eq keyfreq--excluded-filter-for keyfreq-excluded-regexp)
     (setq keyfreq--excluded-filter-for keyfreq-excluded-regexp
           keyfreq--excluded-filter nil)
@@ -224,8 +243,10 @@ ignored, which keeps a typo in the option from breaking every keypress."
       (let ((filter (mapconcat (lambda (x) (concat "\\(?:" x "\\)"))
                                keyfreq-excluded-regexp "\\|")))
         (condition-case err
-            (progn (string-match-p filter "") ; compile it once, here
-                   (setq keyfreq--excluded-filter filter))
+            (if (string-match-p filter "")
+                (message "keyfreq: ignoring `keyfreq-excluded-regexp': %S matches every command name"
+                         keyfreq-excluded-regexp)
+              (setq keyfreq--excluded-filter filter))
           (error
            (message "keyfreq: ignoring `keyfreq-excluded-regexp' (%s)"
                     (error-message-string err)))))))
@@ -381,6 +402,19 @@ path, which keeps the public variable usable as a plain hash table.")
   "Vector mapping a mode id to its symbol.")
 (defvar keyfreq--fast-rows (make-vector 32 nil)
   "Vector of (INVOCATIONS . CHARS) rows, one per mode id.")
+(defvar keyfreq--fast-dirty (make-vector 32 nil)
+  "Non-nil for each mode id whose row changed since the last flush.
+
+Without it a flush would walk every mode at the current command
+capacity -- 32 x 4096 cells once the last id passed 2048 -- to find the
+handful of cells a session actually touched.")
+(defvar keyfreq--fast-dirty-count 0
+  "How many entries of `keyfreq--fast-dirty' are non-nil.")
+(defvar keyfreq--fast-highest (make-vector 32 0)
+  "One past the highest command id ever counted in each mode id.
+
+A flush only has to look at the prefix of a row below this bound instead
+of the whole capacity.")
 (defvar keyfreq--fast-command-count 0)
 (defvar keyfreq--fast-mode-count 0)
 (defvar keyfreq--fast-capacity 256)
@@ -407,17 +441,16 @@ table counts how many characters each invocation actually inserted.")
 
 (defun keyfreq-char-list (&optional reverse limit)
   "Like `keyfreq-list', but sum inserted characters instead of calls."
+  ;; The dense rows hold the characters typed since the last flush, and
+  ;; `keyfreq-list' only flushes the counter table, so a report read here
+  ;; would otherwise lag behind by a whole save interval.
+  (when (keyfreq--fast-enabled-p)
+    (keyfreq--fast-flush))
   (keyfreq-list keyfreq-char-table reverse limit))
 
 (defun keyfreq--char-file ()
   "Return the sidecar file holding the inserted-character totals."
   (concat (expand-file-name keyfreq-file) ".chars"))
-
-(defun keyfreq--save-chars ()
-  "Write the cumulative character totals to the sidecar file."
-  (when (and (keyfreq--fast-enabled-p)
-             (> (hash-table-count keyfreq-char-table) 0))
-    (keyfreq--write-table keyfreq-char-table (keyfreq--char-file))))
 
 (defun keyfreq--load-chars ()
   "Merge the sidecar character totals into `keyfreq-char-table'."
@@ -458,7 +491,13 @@ table counts how many characters each invocation actually inserted.")
                          (make-vector (length keyfreq--fast-modes) nil)))
           (setq keyfreq--fast-rows
                 (vconcat keyfreq--fast-rows
-                         (make-vector (length keyfreq--fast-rows) nil))))
+                         (make-vector (length keyfreq--fast-rows) nil)))
+          (setq keyfreq--fast-dirty
+                (vconcat keyfreq--fast-dirty
+                         (make-vector (length keyfreq--fast-dirty) nil)))
+          (setq keyfreq--fast-highest
+                (vconcat keyfreq--fast-highest
+                         (make-vector (length keyfreq--fast-highest) 0))))
         (puthash mode id keyfreq--fast-mode-ids)
         (aset keyfreq--fast-modes id mode)
         (aset keyfreq--fast-rows id
@@ -501,6 +540,11 @@ loop may reuse the vector it returns."
       (aset inv command-id (+ (aref inv command-id) invocations))
       (when (> chars 0)
         (aset chr command-id (+ (aref chr command-id) chars)))
+      (when (>= command-id (aref keyfreq--fast-highest mode-id))
+        (aset keyfreq--fast-highest mode-id (1+ command-id)))
+      (unless (aref keyfreq--fast-dirty mode-id)
+        (aset keyfreq--fast-dirty mode-id t)
+        (setq keyfreq--fast-dirty-count (1+ keyfreq--fast-dirty-count)))
       (when (and keyfreq-record-keys keys (> invocations 0))
         (push (list mode command keys invocations) keyfreq--fast-key-journal)))))
 
@@ -519,40 +563,59 @@ loop may reuse the vector it returns."
 (defun keyfreq--fast-flush ()
   "Materialise the dense rows and the key journal into the public tables.
 Idempotent: both stores are empty afterwards, so a second call adds
-nothing.  This is the only place where a key becomes a string."
+nothing.  This is the only place where a key becomes a string.
+
+The journal is emptied before anything is written, and every description
+is built before the first counter is touched: an error halfway (an event
+`key-description' refuses) must not leave half an entry in the table and
+the other half in the journal, where the next flush would add it twice."
   (when (keyfreq--fast-enabled-p)
     (keyfreq--fast-flush-run)
-    (dolist (entry keyfreq--fast-key-journal)
-      (let* ((mode (nth 0 entry))
-             (command (nth 1 entry))
-             (keys (nth 2 entry))
-             (invocations (nth 3 entry))
-             (description (if (integerp keys)
-                              (key-description (vector keys))
-                            (key-description keys)))
-             (key (list mode command description)))
-        (puthash key (+ (gethash key keyfreq-key-table 0) invocations)
-                 keyfreq-key-table)))
-    (setq keyfreq--fast-key-journal nil)
+    (let ((journal keyfreq--fast-key-journal))
+      (let ((described nil))
+        (dolist (entry journal)
+          (let* ((mode (nth 0 entry))
+                 (command (nth 1 entry))
+                 (keys (nth 2 entry))
+                 (invocations (nth 3 entry))
+                 (description (if (integerp keys)
+                                  (key-description (vector keys))
+                                (key-description keys))))
+            (push (cons (list mode command description) invocations)
+                  described)))
+        ;; Nothing is committed before every description exists, and the
+        ;; journal is only dropped once it does: an error here leaves the
+        ;; presses waiting for the next flush, never counted twice.
+        (setq keyfreq--fast-key-journal nil)
+        (dolist (entry described)
+          (let ((key (car entry))
+                (invocations (cdr entry)))
+            (puthash key (+ (gethash key keyfreq-key-table 0) invocations)
+                     keyfreq-key-table)))))
     (dotimes (mode-id keyfreq--fast-mode-count)
-      (let* ((mode (aref keyfreq--fast-modes mode-id))
-             (row (aref keyfreq--fast-rows mode-id))
-             (inv (car row))
-             (chr (cdr row)))
-        (dotimes (command-id keyfreq--fast-command-count)
-          (let ((calls (aref inv command-id))
-                (chars (aref chr command-id)))
-            (when (> calls 0)
-              (let ((key (cons mode (aref keyfreq--fast-commands command-id))))
+      (when (aref keyfreq--fast-dirty mode-id)
+        (let* ((mode (aref keyfreq--fast-modes mode-id))
+               (row (aref keyfreq--fast-rows mode-id))
+               (inv (car row))
+               (chr (cdr row))
+               (limit (aref keyfreq--fast-highest mode-id)))
+          (dotimes (command-id limit)
+            (let ((calls (aref inv command-id))
+                  (chars (aref chr command-id))
+                  (key (cons mode (aref keyfreq--fast-commands command-id))))
+              (when (> calls 0)
                 (puthash key (+ (gethash key keyfreq-table 0) calls)
-                         keyfreq-table)))
-            (when (> chars 0)
-              (let ((key (cons mode (aref keyfreq--fast-commands command-id))))
+                         keyfreq-table))
+              (when (> chars 0)
                 (puthash key (+ (gethash key keyfreq-char-table 0) chars)
-                         keyfreq-char-table))))))
-      (let ((row (aref keyfreq--fast-rows mode-id)))
-        (fillarray (car row) 0)
-        (fillarray (cdr row) 0)))))
+                         keyfreq-char-table))
+              ;; Only the prefix below the bound can be non-zero, so it
+              ;; is cleared as it is read, never the whole row.
+              (aset inv command-id 0)
+              (aset chr command-id 0)))
+          (aset keyfreq--fast-highest mode-id 0)
+          (aset keyfreq--fast-dirty mode-id nil)
+          (setq keyfreq--fast-dirty-count (1- keyfreq--fast-dirty-count)))))))
 
 (defun keyfreq--fast-reset ()
   "Drop every fast-path counter and id, without touching the files."
@@ -561,6 +624,9 @@ nothing.  This is the only place where a key becomes a string."
         keyfreq--fast-commands (make-vector 256 nil)
         keyfreq--fast-modes (make-vector 32 nil)
         keyfreq--fast-rows (make-vector 32 nil)
+        keyfreq--fast-dirty (make-vector 32 nil)
+        keyfreq--fast-dirty-count 0
+        keyfreq--fast-highest (make-vector 32 0)
         keyfreq--fast-command-count 0
         keyfreq--fast-mode-count 0
         keyfreq--fast-capacity 256
@@ -700,12 +766,6 @@ Also counts the key sequence that invoked the command when
        (symbolp (nth 1 key))
        (stringp (nth 2 key))))
 
-(defun keyfreq--table-copy (table)
-  "Return a copy of TABLE."
-  (let ((copy (make-hash-table :test 'equal :size (hash-table-count table))))
-    (maphash (lambda (key count) (puthash key count copy)) table)
-    copy))
-
 (defun keyfreq--record-keys ()
   "Count the key sequence of the command recorded by this invocation.
 
@@ -719,95 +779,18 @@ aligned exactly like the command counter they accompany."
     (keyfreq--add-key (or keyfreq--last-mode major-mode)
                       real-last-command keyfreq--last-keys)))
 
-(defvar keyfreq--key-rollup-pending nil
-  "Key deltas that reached the daily archive but not the all-time file.
+(defun keyfreq--file-size (file)
+  "Return FILE's size in bytes, or nil when it is absent or unreadable.
 
-They are kept apart from `keyfreq-key-table' on purpose: a retry has to
-patch `<keyfreq-file>.keys', not add the same presses to today's archive a
-second time.  Nil until it is needed.")
-
-(defun keyfreq--key-rollup-table ()
-  "Return the table holding the unpatched key deltas, creating it."
-  (or keyfreq--key-rollup-pending
-      (setq keyfreq--key-rollup-pending (make-hash-table :test 'equal))))
-
-(defun keyfreq--update-key-rollup (pending)
-  "Merge PENDING into `<keyfreq-file>.keys'.  Return non-nil on success."
-  (condition-case err
-      (progn (keyfreq--merge-key-file pending) t)
-    (error
-     (message "keyfreq: cannot update %s (%s); it will be retried on the next save"
-              (keyfreq--key-file) (error-message-string err))
-     nil)))
-
-(defun keyfreq--flush-key-rollup ()
-  "Retry the key deltas an earlier save could not patch in.
-Return non-nil when nothing is left waiting."
-  (let ((table keyfreq--key-rollup-pending))
-    (if (or (null table) (zerop (hash-table-count table)))
-        t
-      (if (keyfreq--update-key-rollup table)
-          (progn (clrhash table) t)
-        nil))))
-
-(defun keyfreq--save-keys ()
-  "Write the pending `keyfreq-key-table' deltas to disk.
-
-Today's archive under `keyfreq-daily-directory' is written first and is
-authoritative for the period views; `<keyfreq-file>.keys' is patched with
-the same deltas afterwards so it keeps holding the all-time total.  The
-two are written in that order for the same reason the counter archive
-comes before the rollup: a snapshot that is behind by one save can be
-repaired, a day that never reached the disk cannot.
-
-Once the archive holds the deltas they are dropped from
-`keyfreq-key-table' and parked in `keyfreq--key-rollup-pending' instead,
-so a failure to patch the all-time file is repaired by the next save
-rather than by counting the same presses twice.
-
-Return non-nil when the data reached the disk, so the caller can keep the
-deltas in memory when it did not.
-
-This runs even when `keyfreq-record-keys' is now nil: the option stops
-recording, but keys recorded before it was turned off still have to reach
-the disk."
-  ;; Whatever an earlier save could not patch in goes first.
-  (keyfreq--flush-key-rollup)
-  (let ((pending (make-hash-table :test 'equal)))
-    (maphash (lambda (key count)
-               (when (and (keyfreq--key-entry-p key)
-                          (> count 0)
-                          ;; the same exclusions the counters obey, so the
-                          ;; two files never disagree about a command
-                          (not (keyfreq-match-p (nth 1 key))))
-                 (puthash key count pending)))
-             keyfreq-key-table)
-    (cond
-     ((zerop (hash-table-count pending))
-      (clrhash keyfreq-key-table) t)
-     (keyfreq-daily-archive
-      (condition-case err
-          (progn
-            (keyfreq--archive-day-keys pending)
-            ;; Durable now: stop counting these presses, and remember
-            ;; that the all-time file still owes them.
-            (clrhash keyfreq-key-table)
-            (let ((table (keyfreq--key-rollup-table)))
-              (maphash (lambda (key count)
-                         (puthash key (+ (gethash key table 0) count) table))
-                       pending))
-            (keyfreq--flush-key-rollup)
-            t)
-        (error
-         (message "keyfreq: cannot write the daily key archive (%s); keeping the counters for the next save"
-                  (error-message-string err))
-         nil)))
-     ;; Without archives the all-time file is the only copy, so the
-     ;; deltas stay in memory until it has been patched.
-     (t
-      (when (keyfreq--update-key-rollup pending)
-        (clrhash keyfreq-key-table))
-      t))))
+`file-attribute-size' returns nil when the file disappears between the
+existence test and the attribute read, which happens whenever another
+Emacs compacts the log we are inspecting.  Callers treat nil as “no
+answer”, never as zero: zero means an empty file, nil means the question
+cannot be answered right now."
+  (let ((attributes (file-attributes file)))
+    (and attributes
+         (not (eq t (car attributes)))
+         (file-attribute-size attributes))))
 
 (defun keyfreq--merge-archive-file (pending file)
   "Merge PENDING into archive FILE, rewriting it when it cannot be patched.
@@ -816,25 +799,19 @@ A file that cannot be patched in place is backed up and rewritten, or
 every later save would fail on it.  The readable entries are salvaged,
 so a truncated archive loses at most what could not be read, and the
 backup keeps that too."
-  (if (and (file-exists-p file)
-           (> (file-attribute-size (file-attributes file)) 0))
+  (if (let ((size (keyfreq--file-size file)))
+        (and size (> size 0)))
       (condition-case err
           (keyfreq--merge-in-place pending file)
         (error
          (message "keyfreq: cannot merge into %s (%s); rewriting it"
                   file (error-message-string err))
          (ignore-errors (keyfreq--backup-file file))
-         (let ((merged (keyfreq--table-copy pending)))
+         (let ((merged (copy-hash-table pending)))
            (keyfreq--add-counts
             merged (car (keyfreq--read-counts file)))
            (keyfreq--write-table merged file))))
     (keyfreq--write-table pending file)))
-
-(defun keyfreq--merge-key-file (pending)
-  "Merge PENDING into `<keyfreq-file>.keys', the all-time key total.
-A file that cannot be patched in place is backed up and rewritten, or
-every later save would fail on it."
-  (keyfreq--merge-archive-file pending (keyfreq--key-file)))
 
 (defun keyfreq--recorded-keys ()
   "Return a table mapping (MODE COMMAND) to an alist of (KEYS . COUNT)."
@@ -853,7 +830,8 @@ every later save would fail on it."
   "Return a table mapping (MODE COMMAND KEYS) to a number of presses.
 
 Same shape as a key archive, so the all-time view and a period view can
-be read by the same code."
+be read by the same code.  The .keys file only holds what compaction has
+folded in; `keyfreq-key-table' holds the presses after that point."
   (let ((table (make-hash-table :test 'equal))
         (entries (keyfreq--read-file-entries (keyfreq--key-file))))
     (when entries
@@ -861,6 +839,9 @@ be read by the same code."
                  (when (keyfreq--key-entry-p key)
                    (puthash key (+ (gethash key table 0) count) table)))
                entries))
+    (maphash (lambda (key count)
+               (puthash key (+ (gethash key table 0) count) table))
+             keyfreq-key-table)
     table))
 
 (defun keyfreq-groups-major-modes (table)
@@ -1060,6 +1041,25 @@ keep only the Today / 7 days / 30 days / All time periods."
   :group 'keyfreq
   :type 'boolean)
 
+(defvar keyfreq--load-coerced 0
+  "How many counters a load had to turn into an integer.
+
+A hand-edited or foreign file may hold `3.0' or `1e6'.  Such an entry is
+kept and truncated instead of being dropped, and the loaders report how
+many were repaired, so a float can never make a whole command vanish
+without a word.")
+
+(defun keyfreq--entry-count (entry)
+  "Return ENTRY's integer count, or nil when ENTRY is not a counter.
+
+ENTRY is a ((MODE . COMMAND) . COUNT) form.  A non-integer COUNT is
+truncated and counted in `keyfreq--load-coerced'."
+  (when (and (consp entry) (consp (car entry)) (numberp (cdr entry)))
+    (if (integerp (cdr entry))
+        (cdr entry)
+      (setq keyfreq--load-coerced (1+ keyfreq--load-coerced))
+      (truncate (cdr entry)))))
+
 (defun keyfreq--read-log-entries (text)
   "Parse TEXT as a keyfreq log and return a hash of (MODE . COMMAND) -> count."
   (let ((table (make-hash-table :test 'equal)))
@@ -1069,9 +1069,10 @@ keep only the Today / 7 days / 30 days / All time periods."
         (goto-char (point-min))
         (let ((form (read (current-buffer))))
           (dolist (entry form)
-            (when (and (consp entry) (consp (car entry)) (integerp (cdr entry)))
-              (puthash (car entry) (+ (gethash (car entry) table 0) (cdr entry))
-                       table))))))
+            (let ((count (keyfreq--entry-count entry)))
+              (when count
+                (puthash (car entry) (+ (gethash (car entry) table 0) count)
+                         table)))))))
     table))
 
 (defun keyfreq--read-file-entries (file)
@@ -1109,9 +1110,10 @@ empty table.  Compaction needs this: it deletes the files it has read."
                (skip-chars-forward " \t\n\r")
                (not (or (eobp) (eq (char-after) ?\)))))
         (let ((entry (read (current-buffer))))
-          (when (and (consp entry) (consp (car entry)) (integerp (cdr entry)))
-            (puthash (car entry) (+ (gethash (car entry) table 0) (cdr entry))
-                     table))))
+          (let ((count (keyfreq--entry-count entry)))
+            (when count
+              (puthash (car entry) (+ (gethash (car entry) table 0) count)
+                       table)))))
       (skip-chars-forward " \t\n\r")
       (unless (eq (char-after) ?\))
         (error "%s is not terminated by a closing parenthesis" file))
@@ -1216,8 +1218,13 @@ split."
     json))
 
 (defun keyfreq--json-quoted (string)
-  "Return STRING as a JSON string literal."
-  (json-encode-string string))
+  "Return STRING as a JSON string literal, quotes included.
+
+`json-serialize' of a string is exactly `json-encode-string' without
+loading json.el, and it is the one path Emacs 27 and later take."
+  (if (fboundp 'json-serialize)
+      (json-serialize string)
+    (json-encode-string string)))
 
 (defun keyfreq--json-history-1 (periods names rows key-names key-rows)
   "Serialise the history as a JSON object.
@@ -1299,7 +1306,8 @@ draws is the one that really belongs to that period."
   (let ((baseline (keyfreq--daily-baseline)))
     (unless (or (file-exists-p baseline)
                 (not (file-exists-p keyfreq-file))
-                (zerop (file-attribute-size (file-attributes keyfreq-file))))
+                (let ((size (keyfreq--file-size keyfreq-file)))
+                  (and size (zerop size))))
       (make-directory (keyfreq--daily-dir) t)
       (copy-file keyfreq-file baseline t))))
 
@@ -1927,7 +1935,7 @@ Those are not keystrokes, and they add noise to the Shortcut column."
                      (mapconcat
                       (lambda (pair)
                         (format "[%s,%d]"
-                                (json-encode-string (car pair))
+                                (keyfreq--json-quoted (car pair))
                                 (cdr pair)))
                       alist ",")
                      "]")))))
@@ -2013,16 +2021,30 @@ Return (PER-MODE . UNION)."
              all)
     (cons per-mode all)))
 
-(defun keyfreq--html-insert-table (list shortcut key-attr)
+(defun keyfreq--html-insert-table (list shortcut key-attr
+                                        &optional shortcut-density)
   "Insert an HTML table for LIST, a value returned by `keyfreq-list'.
 SHORTCUT is a function that maps a command to its already escaped
 keystroke description.  KEYS maps a command to a `data-keys' attribute
 carrying the exact per-key counts, or nil when they were not recorded.
 (The argument is not called KEYS, to avoid confusion with the recorded
-keys.)"
-  (insert "<table>\n")
-  (insert "<colgroup><col style=\"width:10%\"><col style=\"width:9%\">"
-          "<col><col style=\"width:42%\"></colgroup>\n")
+keys.)  SHORTCUT-DENSITY is the fraction of rows that have a shortcut:
+zero hides the fourth column, a sparse table narrows it, and the
+default keeps a third of the width for it."
+  (let* ((density (or shortcut-density 1.0))
+         (mode (cond ((zerop density) 'none)
+                     ((< density 0.25) 'sparse)
+                     (t 'full))))
+    (insert (cond ((eq mode 'none) "<table class=\"no-shortcuts\">\n")
+                  ((eq mode 'sparse) "<table class=\"sparse-shortcuts\">\n")
+                  (t "<table>\n")))
+    (if (eq mode 'none)
+        (insert "<colgroup><col style=\"width:12%\"><col style=\"width:10%\">"
+                "<col></colgroup>\n")
+      (insert "<colgroup><col style=\"width:10%\"><col style=\"width:9%\">"
+              "<col><col style=\"width:"
+              (if (eq mode 'sparse) "20%" "36%")
+              "\"></colgroup>\n")))
   (insert "<thead><tr>"
           "<th scope=\"col\" aria-sort=\"descending\">"
           "<button type=\"button\" class=\"sort\" data-sort=\"count\">Times</button></th>"
@@ -2086,23 +2108,34 @@ it shows."
                         (keyfreq--html-escape (keyfreq--period-label period))))))
     (insert "<option value=\"now\" selected>All time</option>")
     (insert "</select></label>\n"))
-  (insert "<span class=\"modes-total\" id=\"modes-meta\"></span>\n")
+  (insert "<label>Filter <input type=\"search\" id=\"command-filter\" "
+          "placeholder=\"command or shortcut\" autocomplete=\"off\">"
+          "</label>\n")
+  (insert "<span class=\"filter-status\" id=\"filter-status\" "
+          "aria-live=\"polite\"></span>\n")
   (insert "</div>\n")
   ;; The status line owns its own row and a fixed height: focusing a key
   ;; makes the text longer, and a shared row would reflow the controls.
   (insert "<div class=\"status\">\n")
   (insert "<span class=\"scope\" id=\"scope-summary\"></span>\n")
+  (insert "<span class=\"scope\" id=\"press-coverage\"></span>\n")
   (insert "</div>\n")
   (insert "<div class=\"heatmap-wrap\">\n")
-  (insert "<canvas id=\"heatmap\" width=\"900\" height=\"340\"></canvas>\n")
+  (insert "<canvas id=\"heatmap\" width=\"900\" height=\"340\" "
+          "role=\"img\" aria-label=\"Keyboard heat map; press counts are "
+          "also listed under the map.\">Your browser does not support "
+          "canvas.</canvas>\n")
   (insert "<div class=\"key-tip\" id=\"key-tip\" hidden></div>\n")
   (insert "<p class=\"empty\" id=\"empty-note\" hidden>"
           "no keyboard shortcuts in this selection</p>\n")
   (insert "</div>\n")
+  (insert "<ul class=\"top-keys\" id=\"top-keys\" "
+          "aria-label=\"Most pressed keys\"></ul>\n")
   (insert "<p class=\"hint\">Hover a key for its press count, click it to "
-          "keep only that key and the commands that use it.  Each command is "
-          "counted once, on its first real binding, resolved in that mode's "
-          "own keymap.</p>\n")
+          "keep only that key and the commands that use it.  Keys with a "
+          "count also print the number, so the map does not rely on colour "
+          "alone.  Each command is counted once, on its first real binding, "
+          "resolved in that mode's own keymap.</p>\n")
   (insert "</section>\n"))
 
 (defun keyfreq-html (filename &optional confirm)
@@ -2119,6 +2152,22 @@ Kept for compatibility; the interactive keyboard report is
        (or (y-or-n-p (format "File `%s' exists; overwrite? " filename))
            (error "Canceled")))
   (keyfreq-html-v2 filename nil))
+
+(defun keyfreq--html-table-cell (list shortcut key-attr)
+  "Render one table as a string, hiding the shortcut column when empty."
+  (let ((with-shortcut 0)
+        (rows 0))
+    (dolist (entry (cdr list))
+      (setq rows (1+ rows))
+      (let ((command (car entry)))
+        (when (or (not (equal "" (or (funcall shortcut command) "")))
+                  (not (equal "" (or (funcall key-attr command) ""))))
+          (setq with-shortcut (1+ with-shortcut)))))
+    (with-temp-buffer
+      (keyfreq--html-insert-table
+       list shortcut key-attr
+       (if (zerop rows) 0 (/ with-shortcut rows 1.0)))
+      (buffer-string))))
 
 (defun keyfreq-html-v2 (&optional filename open)
   "Save a self-contained HTML report with a keyboard heat map.
@@ -2156,9 +2205,7 @@ Interactively, use a prefix argument to choose FILENAME."
                       (expand-file-name "keyfreq-" temporary-file-directory)
                       nil ".html")))
            (cell (lambda (list shortcut key-attr)
-                   (with-temp-buffer
-                     (keyfreq--html-insert-table list shortcut key-attr)
-                     (buffer-string)))))
+                   (keyfreq--html-table-cell list shortcut key-attr))))
       (dolist (entry modes)
         (puthash (car entry)
                  (keyfreq--html-id (symbol-name (car entry)) used)
@@ -2184,7 +2231,7 @@ Interactively, use a prefix argument to choose FILENAME."
                           (keyfreq--html-number total)
                           (format-time-string "%Y-%m-%d %H:%M")))
           (keyfreq--html-insert-card modes (car payload))
-          (insert "<section data-mode=\"all\">\n")
+          (insert "<section id=\"anchor-all-modes\" data-mode=\"all\">\n")
           (insert "<h2 id=\"anchor-all\">All major modes</h2>\n")
           (insert (funcall cell
                            (keyfreq-list (keyfreq-groups-major-modes table))
@@ -2196,7 +2243,8 @@ Interactively, use a prefix argument to choose FILENAME."
           (dolist (entry modes)
             (let* ((mode (car entry))
                    (keys (gethash mode per-mode)))
-              (insert (format "<section data-mode=\"%s\">\n"
+              (insert (format "<section id=\"anchor-%s\" data-mode=\"%s\">\n"
+                              (gethash mode ids)
                               (keyfreq--html-escape (symbol-name mode))))
               (insert (format "<h2>%s</h2>\n" (keyfreq--html-escape mode)))
               (insert (funcall cell
@@ -2215,10 +2263,10 @@ Interactively, use a prefix argument to choose FILENAME."
                                            (nth 2 payload) (nth 3 payload)
                                            (nth 4 payload)))
             (insert "</script>\n"))
-          (insert "</body>\n</html>\n")
           (insert "<script>\n")
           (keyfreq--html-insert-asset "script.js")
-          (insert "\n</script>\n")))
+          (insert "\n</script>\n")
+          (insert "</body>\n</html>\n")))
       ;; drop the previous temporary report so the temp dir does not fill up
       (when (and (null filename)
                  keyfreq-html--last-temp-report
@@ -2246,42 +2294,57 @@ happened to equal an index or a count already recorded; format 2 keeps
 each pair together, and orders both the commands and the modes by name so
 that the same data always produces the same bytes.
 
-The arrays are built as vectors on purpose: `json-encode' reads a list of
-two-element lists of numbers as an alist whose keys are those numbers, and
-then refuses to encode it."
+One pass over TABLE fills one bucket per mode; the old code called
+`keyfreq-list' once per mode, each walking the whole table and sorting
+it, which made the export quadratic in the number of modes.  The
+serialisation is `json-serialize' when Emacs has it (27 and later): the
+Lisp encoder is several times slower for no different output."
   (when (eq table keyfreq-table)
     (keyfreq--fast-flush))
-  (let ((commands-indexes (make-hash-table :test 'equal :size 128))
-        (commands nil)
-        (frequencies nil)
-        (i 0))
-    ;; Build the "commands" property of the JSON object.
-    (let (all)
-      (maphash (lambda (command _counter) (push command all))
-               (keyfreq-groups-major-modes table))
-      (dolist (command (sort all (lambda (a b)
-                                   (string< (symbol-name a) (symbol-name b)))))
-        (push command commands)
-        (puthash command i commands-indexes)
-        (setq i (1+ i))))
-    (setq commands (nreverse commands))
-    ;; Build the "frequencies" property, one [MODE PAIRS] entry per mode.
-    (dolist (mode (sort (keyfreq-used-major-modes table)
-                        (lambda (a b)
-                          (string< (symbol-name a) (symbol-name b)))))
-      (let (pairs)
-        (dolist (entry (cdr (keyfreq-list
-                             (keyfreq-filter-major-mode table mode))))
-          (push (vconcat (list (gethash (car entry) commands-indexes)
-                               (cdr entry)))
-                pairs))
-        (push (vconcat (list mode)
-                       (list (vconcat (sort pairs (lambda (a b)
-                                                    (< (aref a 0) (aref b 0)))))))
-              frequencies)))
-    (json-encode `((:format . 2)
-                   (:commands . ,(vconcat commands))
-                   (:frequencies . ,(vconcat (nreverse frequencies)))))))
+  (let* ((all-commands nil)
+         (by-mode (make-hash-table :test 'equal))
+         (index (make-hash-table :test 'equal)))
+    (maphash (lambda (key _count) (push (cdr key) all-commands)) table)
+    (let ((commands (sort (delete-dups all-commands)
+                          (lambda (a b)
+                            (string< (keyfreq--command-name a)
+                                     (keyfreq--command-name b)))))
+          (i 0))
+      (dolist (command commands)
+        (puthash command i index)
+        (setq i (1+ i)))
+      ;; Bucket every (MODE . COMMAND) entry under its mode, in one walk.
+      (maphash (lambda (key count)
+                 (let* ((mode (car key))
+                        (pair (vector (gethash (cdr key) index) count))
+                        (cell (gethash mode by-mode)))
+                   (if cell
+                       (push pair (cdr cell))
+                     (puthash mode (cons 0 (list pair)) by-mode))))
+               table)
+      (let ((mode-names (sort (let (names)
+                                (maphash (lambda (mode _) (push mode names))
+                                         by-mode)
+                                names)
+                              (lambda (a b)
+                                (string< (keyfreq--command-name a)
+                                         (keyfreq--command-name b)))))
+            (frequencies nil))
+        (dolist (mode mode-names)
+          (push (vector (keyfreq--command-name mode)
+                        (vconcat (sort (cdr (gethash mode by-mode))
+                                       (lambda (a b) (< (aref a 0) (aref b 0)))))
+                        )
+                frequencies))
+        (let ((payload (list (cons 'format 2)
+                             (cons 'commands
+                                   (vconcat (mapcar #'keyfreq--command-name
+                                                    commands)))
+                             (cons 'frequencies (vconcat (nreverse frequencies))))))
+          (if (fboundp 'json-serialize)
+              (json-serialize payload)
+            (let ((json-encoding-pretty-print nil))
+              (json-encode payload))))))))
 
 
 (defun keyfreq-json (filename &optional confirm)
@@ -2315,12 +2378,24 @@ then refuses to encode it."
         (insert (keyfreq-json-encode table))))))
 
 
+(defvar keyfreq--char-logged nil
+  "Copy of `keyfreq-char-table' as of the last appended record.")
+
+(defvar keyfreq--key-logged nil
+  "Copy of `keyfreq-key-table' as of the last appended record.")
+
+(defvar keyfreq--archive-pending nil
+  "Counter deltas that reached the log but not today's archive.")
+
+(defvar keyfreq--archive-keys-pending nil
+  "Key deltas that reached the log but not today's key archive.")
+
 (defun keyfreq-reset ()
   "Reset all statistics, including the files on disk.
 
-Deletes `keyfreq-file', the recorded keys, and the daily archives with
-their baseline, and clears both in-memory tables.  The .corrupt-*
-backups, if any, are left alone."
+Deletes `keyfreq-file', its log and any compaction leftovers, the
+recorded keys, and the daily archives with their baseline, and clears
+both in-memory tables.  The .corrupt-* backups, if any, are left alone."
   (interactive)
   (when (yes-or-no-p
          (concat
@@ -2338,7 +2413,14 @@ backups, if any, are left alone."
               (keyfreq--fast-reset)
               (clrhash keyfreq-table)
               (clrhash keyfreq-key-table)
-              (setq keyfreq--key-rollup-pending nil)
+              (clrhash keyfreq-char-table)
+              (setq keyfreq--archive-pending nil
+                    keyfreq--archive-keys-pending nil
+                    keyfreq--char-logged nil
+                    keyfreq--key-logged nil)
+              (ignore-errors (delete-file (keyfreq--log-path)))
+              (dolist (aside (keyfreq--log-aside-files))
+                (ignore-errors (delete-file aside)))
               (when (file-exists-p keyfreq-file)
                 (delete-file keyfreq-file))
               (let ((keys (keyfreq--key-file)))
@@ -2366,11 +2448,530 @@ backups, if any, are left alone."
              (integerp owner)))
          owner)))
 
+(defun keyfreq--lock-owner-start ()
+  "Return the start time recorded in the lock file, or nil.
+
+Newer lock files hold `PID START', where START is the process start time.
+It tells a live Emacs apart from an unrelated process that happens to
+carried the same PID after the original one exited -- the case where the
+lock would otherwise look held forever and every save would be skipped
+in silence.  Lock files written by an older keyfreq hold only the PID."
+  (when (file-exists-p keyfreq-file-lock)
+    (ignore-errors
+      (with-temp-buffer
+        (insert-file-contents-literally keyfreq-file-lock)
+        (goto-char (point-min))
+        (read (current-buffer))          ; the pid
+        (let ((start (read (current-buffer))))
+          (and (numberp start) start))))))
+
+(defun keyfreq--process-start (pid)
+  "Return the start time of PID in whole seconds, or nil.
+
+`process-attributes' does not always hand back a plain integer: on
+some builds the start time arrives as a (NUMERATOR . DENOMINATOR)
+pair.  Comparing that with `=' signals, so normalise it here once and
+keep the lock code dealing in one type."
+  (let ((start (alist-get 'start (ignore-errors (process-attributes pid)))))
+    (cond ((integerp start) start)
+          ((and (consp start) (integerp (car start)) (integerp (cdr start))
+                (/= 0 (cdr start)))
+           (truncate (/ (car start) (cdr start))))
+          (t nil))))
+
+(defun keyfreq--lock-stale-p ()
+  "Return non-nil when the lock file belongs to a process that is gone."
+  (let ((owner (keyfreq-file-owner)))
+    (cond
+     ((null owner) t)                   ; empty or unreadable: nobody's
+     ((not (memql owner (list-system-processes))) t)
+     (t
+      ;; The PID is alive, but it may not be the process that took the
+      ;; lock: compare the start time when both sides have one.
+      (let ((recorded (keyfreq--lock-owner-start))
+            (actual (keyfreq--process-start owner)))
+        (and recorded actual
+             (/= (truncate recorded) (truncate actual))))))))
+
+(defvar keyfreq--lock-failure nil
+  "The last error from trying to create the lock file, for the report.")
+
+(defvar keyfreq--lock-warned nil
+  "Non-nil once the un-creatable lock file has been reported.
+
+Autosave runs every ten minutes; a message on every run would bury the
+one time it matters.  The flag is cleared as soon as a lock is created
+again, so a directory that becomes writable starts reporting afresh.")
+
+;;; ------------------------------------------------------------------
+;;; Append-only log: one line per save, snapshot rebuilt by compaction
+;;; ------------------------------------------------------------------
+;;
+;; Counters used to be written by patching a sexp file in place, with a
+;; second file for keys, a third for characters, and a lock around all of
+;; them.  Three files that must agree cannot be committed together in
+;; Emacs, so a crash between two of them was a silent hole.
+;;
+;; Now a save appends one JSON line and commits nothing else; reading is
+;; snapshot + replay; compaction folds the log into the snapshot and is
+;; the only operation that takes the lock, because appends never need
+;; mutual exclusion -- two Emacsen can only add lines.
+
+(defcustom keyfreq-log-file nil
+  "File the deltas are appended to.
+Nil means `<keyfreq-file>.log'."
+  :group 'keyfreq
+  :type '(choice (const :tag "Next to the snapshot" nil) file))
+
+(defcustom keyfreq-log-compact-records 32
+  "How many log lines accumulate before they are folded into the snapshot."
+  :group 'keyfreq
+  :type 'integer)
+
+(defvar keyfreq--log-boot nil
+  "Identifier of this Emacs run, written into every record.")
+
+(defvar keyfreq--log-seq 0
+  "Number of the last record this process appended.")
+
+(defvar keyfreq--log-absorbed nil
+  "Basename of the log file the snapshot already contains.
+
+Compaction renames the log aside and only then names it in the snapshot
+header.  Until that header exists the aside file is replayed, so a crash
+in between can neither lose a record nor count it twice.")
+
+(defun keyfreq--log-path ()
+  "Return the log file: the deltas the snapshot does not hold yet."
+  (or keyfreq-log-file (concat (expand-file-name keyfreq-file) ".log")))
+
+(defun keyfreq--log-boot-id ()
+  "Return this run's identifier, stable for the session."
+  (or keyfreq--log-boot
+      (setq keyfreq--log-boot
+            (format "%d-%s" (emacs-pid)
+                    (or (keyfreq--process-start (emacs-pid)) 0)))))
+
+(defun keyfreq--log-delta (table logged)
+  "Return what TABLE holds beyond LOGGED, as a hash of differences.
+
+Neither argument is modified: LOGGED is only replaced after the record
+reached the disk, so a failed append is retried with the same delta
+instead of losing it or writing it twice."
+  (let ((delta (make-hash-table :test 'equal)))
+    (when table
+      (maphash (lambda (key count)
+                 (let ((old (if logged (gethash key logged 0) 0)))
+                   (when (and (numberp count) (> count old))
+                     (puthash key (- count old) delta))))
+               table))
+    delta))
+
+(defun keyfreq--log-record (pending chars keys)
+  "Return one JSON line holding PENDING, CHARS and KEYS.
+
+Names are stored as their printed form, so a symbol with an odd name --
+or a string used as a command key by an older file -- comes back as the
+same object after a round trip."
+  (let ((d nil) (k nil))
+    (maphash (lambda (key count)
+               (push (vector (format "%S" (car key))
+                             (format "%S" (cdr key))
+                             count
+                             (or (and chars (gethash key chars)) 0))
+                     d))
+             pending)
+    (maphash (lambda (key count)
+               (push (vector (format "%S" (nth 0 key))
+                             (format "%S" (nth 1 key))
+                             (format "%s" (or (nth 2 key) ""))
+                             count)
+                     k))
+             keys)
+    (setq keyfreq--log-seq (1+ keyfreq--log-seq))
+    ;; Built by hand: `json-serialize' wants symbol keys in an alist, and
+    ;; the field names are strings in the format.
+    (concat "{\"v\":1,\"b\":" (json-serialize (keyfreq--log-boot-id))
+            ",\"s\":" (number-to-string keyfreq--log-seq)
+            ",\"t\":" (number-to-string (truncate (float-time)))
+            ",\"d\":" (json-serialize (vconcat (nreverse d)))
+            ",\"k\":" (json-serialize (vconcat (nreverse k)))
+            "}")))
+
+(defun keyfreq--log-append (pending chars keys)
+  "Append one record for PENDING, CHARS and KEYS.
+
+Return non-nil when the bytes reached the disk.  Nothing is cleared and
+no delta is forgotten until that is true."
+  (let ((file (keyfreq--log-path)))
+    (condition-case err
+        (progn
+          (make-directory (file-name-directory (expand-file-name file)) t)
+          ;; Emacs' own lockfiles would serialise two Emacsen appending at
+          ;; the same instant, and in batch mode they are fatal.  Ordinary
+          ;; O_APPEND writes are enough: a line is one write, a loser waits
+          ;; for the other's byte range, and nobody loses a record.
+          (let ((create-lockfiles nil))
+            (write-region (concat (keyfreq--log-record pending chars keys) "\n")
+                          nil file t 'nomessage))
+          (setq keyfreq--char-logged (copy-hash-table keyfreq-char-table)
+                keyfreq--key-logged (copy-hash-table keyfreq-key-table))
+          t)
+      (error
+       (message "keyfreq: cannot append to %s: %s; the counters stay in memory"
+                file (error-message-string err))
+       nil))))
+
+(defun keyfreq--log-read (file)
+  "Return (RECORDS . DAMAGED) for FILE.
+
+A line that does not parse is counted rather than signalled: an
+interleaved or half-written line must not make the rest of the file
+unreadable, and the process that appended it reports its own failure."
+  (let ((records nil) (damaged 0))
+    (when (let ((size (keyfreq--file-size file)))
+            (and size (> size 0)))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (goto-char (point-min))
+        (while (not (eobp))
+          (let ((line (string-trim
+                       (buffer-substring-no-properties
+                        (line-beginning-position) (line-end-position)))))
+            (unless (string-empty-p line)
+              (condition-case nil
+                  (push (json-parse-string line :object-type 'hash-table) records)
+                (error (setq damaged (1+ damaged)))))
+            (forward-line 1))))
+    (cons (nreverse records) damaged))))
+
+(defun keyfreq--log-apply (records counters chars keys)
+  "Add RECORDS into COUNTERS, CHARS and KEYS.  Any of them may be nil."
+  (dolist (record records)
+    (let ((d (gethash "d" record))
+          (k (gethash "k" record)))
+      (when (and counters d)
+        (dotimes (i (length d))
+          (let* ((row (aref d i))
+                 (mode (car (read-from-string (aref row 0))))
+                 (command (car (read-from-string (aref row 1))))
+                 (key (cons mode command))
+                 (count (aref row 2))
+                 (chars-count (aref row 3)))
+            (puthash key (+ (gethash key counters 0) count) counters)
+            (when (and chars (> chars-count 0))
+              (puthash key (+ (gethash key chars 0) chars-count) chars)))))
+      (when (and keys k)
+        (dotimes (i (length k))
+          (let* ((row (aref k i))
+                 (mode (car (read-from-string (aref row 0))))
+                 (command (car (read-from-string (aref row 1))))
+                 (keys-text (aref row 2))
+                 (entry (list mode command keys-text)))
+            (puthash entry (+ (gethash entry keys 0) (aref row 3)) keys)))))))
+
+(defun keyfreq--log-aside-files ()
+  "Return the log files a crash could have left behind."
+  (let* ((log (keyfreq--log-path))
+         (dir (file-name-directory log))
+         (base (file-name-nondirectory log)))
+    (ignore-errors
+      (directory-files dir t (concat (regexp-quote base) "\\.compacting-")))))
+
+(defun keyfreq--log-absorbed-of ()
+  "Return the aside file the snapshot header names, or nil."
+  (when (let ((size (keyfreq--file-size keyfreq-file)))
+          (and size (> size 0)))
+    (with-temp-buffer
+      (insert-file-contents keyfreq-file)
+      (goto-char (point-min))
+      (when (looking-at ";; keyfreq-absorbed: \\(.*\\)$")
+        (let ((name (match-string 1)))
+          (unless (string-empty-p name) name))))))
+
+(defun keyfreq--log-replay-into (table)
+  "Add every record the snapshot does not already hold into TABLE."
+  (let* ((log (keyfreq--log-path))
+         (absorbed (keyfreq--log-absorbed-of))
+         (files (cons log (keyfreq--log-aside-files)))
+         (own (eq table keyfreq-table)))
+    (dolist (file files)
+      (when (and (file-exists-p file)
+                 (not (equal (file-name-nondirectory file) absorbed)))
+        (let ((read (keyfreq--log-read file)))
+          (when (> (cdr read) 0)
+            (message "keyfreq: %s had %d unreadable records"
+                     file (cdr read)))
+          (keyfreq--log-apply (car read) table
+                              (and own keyfreq-char-table)
+                              (and own keyfreq-key-table))))
+      (when (and absorbed
+                 (equal (file-name-nondirectory file) absorbed))
+        (ignore-errors (delete-file file)))
+      )))
+
+(defun keyfreq--log-line-count ()
+  "Return how many lines the log currently holds."
+  (let ((file (keyfreq--log-path)))
+    ;; nil, not 0, when the path exists but cannot be read: a directory
+    ;; where the log belongs, or a permissions problem.  Callers must not
+    ;; read that as "nothing to compact".
+    (if (let ((size (keyfreq--file-size file)))
+          (and size (> size 0)))
+        (condition-case nil
+            (with-temp-buffer
+              (insert-file-contents file)
+              (count-lines (point-min) (point-max)))
+          (error nil))
+      0)))
+
+(defun keyfreq--log-write-snapshot (table absorbed)
+  "Write TABLE to `keyfreq-file', naming the absorbed log in a header."
+  (let ((content
+         (with-temp-buffer
+           (insert ";; keyfreq-absorbed: " (or absorbed "") "\n")
+           (insert "(")
+           (dolist (entry (keyfreq--table-entries table))
+             (insert (prin1-to-string entry) "\n"))
+           (insert ")")
+           (buffer-string))))
+    (keyfreq--write-file content keyfreq-file
+                         (keyfreq--writing-coding-system
+                          (keyfreq--file-coding-system keyfreq-file)))))
+
+(defun keyfreq--backup-damaged-sidecar (file)
+  "Copy FILE aside when it cannot be read as a keyfreq list.
+
+A damaged .keys or .chars file would otherwise be overwritten by the
+fold with no trace of what it held, and the old reader made the same
+promise before rewriting one."
+  (let ((read (keyfreq--read-counts file)))
+    (when (and (cdr read) (file-exists-p file))
+      (let ((backup (format "%s.corrupt-%s" file
+                            (format-time-string "%Y%m%d%H%M%S"))))
+        (condition-case nil
+            (progn (copy-file file backup t) backup)
+          (error nil))))))
+
+(defun keyfreq--log-fold (records absorbed)
+  "Write the snapshot and the sidecars that include RECORDS.
+
+The snapshot names ABSORBED, so a reader deletes that file instead of
+replaying it."
+  (let ((counters (make-hash-table :test 'equal))
+        (chars (make-hash-table :test 'equal))
+        (keys (make-hash-table :test 'equal)))
+    (dolist (entry (car (keyfreq--read-counts keyfreq-file)))
+      (puthash (car entry) (cdr entry) counters))
+    (keyfreq--backup-damaged-sidecar (keyfreq--char-file))
+    (keyfreq--backup-damaged-sidecar (keyfreq--key-file))
+    (dolist (entry (car (keyfreq--read-counts (keyfreq--char-file))))
+      (puthash (car entry) (cdr entry) chars))
+    (dolist (entry (car (keyfreq--read-counts (keyfreq--key-file))))
+      (puthash (car entry) (cdr entry) keys))
+    (keyfreq--log-apply records counters chars keys)
+    (keyfreq--log-write-snapshot counters absorbed)
+    ;; The snapshot is the authoritative copy: it has just been written
+    ;; and names this aside.  The two sidecars are views, so a failure to
+    ;; write one must not abort the fold and strand the counters -- it is
+    ;; reported, and the daily archives still hold the same deltas.
+    (dolist (job (list (cons chars (keyfreq--char-file))
+                       (cons keys (keyfreq--key-file))))
+      (when (> (hash-table-count (car job)) 0)
+        (condition-case err
+            (keyfreq--write-table (car job) (cdr job))
+          (error (message "keyfreq: cannot write %s: %s"
+                          (cdr job) (error-message-string err))))))
+    ;; `keyfreq-key-table' means "pressed, not yet in the .keys file".  The
+    ;; fold just put the log's keys there, so subtract them; presses made
+    ;; since the log was read stay, and are the only remaining delta.
+    (dolist (record records)
+      (let ((k (gethash "k" record)))
+        (when k
+          (dotimes (i (length k))
+            (let* ((row (aref k i))
+                   (entry (list (car (read-from-string (aref row 0)))
+                                (car (read-from-string (aref row 1)))
+                                (aref row 2)))
+                   (left (- (gethash entry keyfreq-key-table 0)
+                            (aref row 3))))
+              (if (> left 0)
+                  (puthash entry left keyfreq-key-table)
+                (remhash entry keyfreq-key-table)))))))))
+
+(defun keyfreq--log-compact-1 ()
+  "Fold the log into the snapshot while the caller holds the lock."
+  (let* ((log (keyfreq--log-path))
+         (aside (concat log ".compacting-"
+                        (format-time-string "%Y%m%d%H%M%S"))))
+    (if (not (file-exists-p log))
+        t
+      ;; The log is moved aside first: from here on every byte is still
+      ;; replayable, so writing the snapshot cannot lose them.
+      (rename-file log aside t)
+      ;; Read the aside until it stops growing: another Emacs may have been
+      ;; in the middle of writing when the file was renamed out from under
+      ;; it, and that record is sitting at the end of this aside, not in the
+      ;; fresh log.
+      (let ((read nil) (size 0) (rounds 0))
+        ;; Re-read only until the aside stops growing; folding each round
+        ;; would apply the same records to the snapshot twice.
+        (while (and (< rounds 3)
+                    (let ((now (keyfreq--file-size aside)))
+                      (and now (/= now size))))
+          (setq size (keyfreq--file-size aside)
+                read (keyfreq--log-read aside))
+          (when (> (cdr read) 0)
+            (message "keyfreq: %s had %d unreadable records; dropping them"
+                     aside (cdr read)))
+          (setq rounds (1+ rounds)))
+        ;; One final read closes the gap left by the last growth check.
+        (when (file-exists-p aside)
+          (setq read (keyfreq--log-read aside)))
+        (let ((absorbed 0))
+          (when (car read)
+            (keyfreq--log-fold (car read) (file-name-nondirectory aside))
+            (setq absorbed (length (car read))))
+          ;; A writer that opened the log just before the rename still
+          ;; holds the old inode and lands its line *after* our last read.
+          ;; Give it two quiet moments, and fold only the new tail: folding
+          ;; the whole file again would add the absorbed records twice.
+          (dotimes (_ 2)
+            (sleep-for 0.01)
+            (let* ((reread (keyfreq--log-read aside))
+                   (total (length (car reread))))
+              (when (> total absorbed)
+                (keyfreq--log-fold (nthcdr absorbed (car reread))
+                                   (file-name-nondirectory aside))
+                (setq absorbed total)))))
+        (delete-file aside)
+        ;; The live log path is not touched here: anything appended after
+        ;; the rename belongs to the next save, and deleting it would take
+        ;; another Emacs' counters with it.
+        ;; The records are in the snapshot now; the in-memory tables are
+        ;; one step ahead of the log, and the next save must not resend
+        ;; what compaction just folded in.
+        (setq keyfreq--char-logged (copy-hash-table keyfreq-char-table)
+              keyfreq--key-logged (copy-hash-table keyfreq-key-table))
+        t))))
+
+(defun keyfreq--log-compact ()
+  "Fold the log into the snapshot.
+
+This is the only operation that needs the lock.  Returning t means the
+snapshot is on disk and the log is empty."
+  (interactive)
+  (let ((log (keyfreq--log-path)))
+    (cond
+     ((not (file-exists-p log)) t)
+     ((not (keyfreq-file-is-unlocked))
+      ;; Another Emacs is compacting.  The log is still readable, so
+      ;; skipping is safe: nothing waits for the snapshot to be fresh.
+      (when (called-interactively-p 'interactive)
+        (message "keyfreq: %s is locked; compaction skipped" keyfreq-file-lock))
+      nil)
+     (t
+      (condition-case err
+          (keyfreq--with-file-lock #'keyfreq--log-compact-1)
+        (error
+         (message "keyfreq: compaction failed: %s" (error-message-string err))
+         nil))))))
+
+(defvar keyfreq--last-save nil
+  "Cons of (RESULT . TIME) from the last `keyfreq-table-save'.
+
+RESULT is t when every counter reached the disk and nil when some are
+still in memory.  `keyfreq-diagnose' prints it, because at 3 am the
+first question is \"did the save that ran ten minutes ago actually
+write?\", and nothing else in the state says so.")
+
+(defun keyfreq-diagnose ()
+  "Return, and echo, one screen describing where the counters live.
+
+Every line answers a question that otherwise takes a shell session:
+
+  file      does the file exist, how big is it, how many rows does it hold
+  lock      who holds it, is that PID still the process that wrote it
+  dense     rows and keys not yet on disk, i.e. what a failed save costs
+  last save when it ran and whether it wrote
+
+Call it from `M-x keyfreq-diagnose', or from batch, where the string it
+returns is easier to grep than a buffer."
+  (interactive)
+  (let* ((file (expand-file-name keyfreq-file))
+         (owner (keyfreq-file-owner))
+         (size (keyfreq--file-size file))
+         (lock-text
+          (cond
+           ((not (file-exists-p keyfreq-file-lock)) "absent")
+           ((null owner) "present but unreadable")
+           ((eq owner (emacs-pid)) (format "held by this Emacs (PID %d)" owner))
+           ((not (memql owner (list-system-processes)))
+            (format "stale: PID %d is gone" owner))
+           (t (format "held by PID %d (start %s)"
+                      owner (or (keyfreq--lock-owner-start) "unrecorded")))))
+         (lines
+          (list
+           (format "keyfreq: state at %s" (format-time-string "%F %T"))
+           (format "  file       %s (%s bytes, %d rows)"
+                   (if (file-exists-p file) file "MISSING")
+                   (or size 0)
+                   (hash-table-count keyfreq-table))
+           (format "  lock       %s (%s)" keyfreq-file-lock lock-text)
+           (format "  log        %d record(s) not folded into the snapshot"
+                   (keyfreq--log-line-count))
+           (format "  dense      %d dirty mode(s), %d journal entr%s not on disk"
+                   keyfreq--fast-dirty-count
+                   (length keyfreq--fast-key-journal)
+                   (if (= 1 (length keyfreq--fast-key-journal)) "y" "ies"))
+           (format "  char table %d entries" (hash-table-count keyfreq-char-table))
+           (format "  rollup     %s"
+                   (if (keyfreq--rollup-dirty-p)
+                       "DIRTY: the file lags behind the archives" "clean"))
+           (format "  last save  %s"
+                   (if keyfreq--last-save
+                       (format "%s, %s"
+                               (format-time-string "%F %T"
+                                                   (cdr keyfreq--last-save))
+                               (if (car keyfreq--last-save)
+                                   "wrote every counter"
+                                 "FAILED: counters still in memory"))
+                     "never ran"))))
+         (text (mapconcat #'identity lines "\n")))
+    (message "%s" text)
+    text))
 
 (defun keyfreq-file-claim-lock ()
-  (ignore-errors
-    (write-region (number-to-string (emacs-pid)) nil
-                  keyfreq-file-lock nil 'nomessage nil 'excl)))
+  "Create the lock file, holding this process's PID and start time.
+
+Return non-nil when the lock was created.  A nil return means the lock
+could not be created at all -- the directory does not exist or is not
+writable -- which is a different failure from \"another Emacs holds it\"
+and must not be reported as the latter."
+  (condition-case err
+      (progn
+        ;; `create-lockfiles' must be nil here too: Emacs would otherwise
+        ;; write its own `.#lock' beside the lock file we are creating, and
+        ;; in batch mode that conflict is fatal rather than retried.
+        (let ((create-lockfiles nil))
+          (write-region (format "%d %s\n" (emacs-pid)
+                                (or (keyfreq--process-start (emacs-pid)) ""))
+                        nil keyfreq-file-lock nil 'nomessage nil 'excl))
+        (setq keyfreq--lock-warned nil)
+        t)
+    (file-error
+     ;; Exclusive creation lost to another Emacs is not a permissions
+     ;; problem, and saying "not writable" here sends the reader to
+     ;; `ls -ld` on a directory that is perfectly writable.
+     (if (file-exists-p keyfreq-file-lock) 'held
+       (progn (setq keyfreq--lock-failure (error-message-string err)) 'failed)))))
+
+(defun keyfreq--report-lock-failure ()
+  "Say once that the lock file itself cannot be created."
+  (unless keyfreq--lock-warned
+    (setq keyfreq--lock-warned t)
+    (message "keyfreq: cannot create %s: %s"
+             keyfreq-file-lock (or keyfreq--lock-failure "unknown error"))))
 
 
 (defun keyfreq-file-release-lock ()
@@ -2382,21 +2983,30 @@ backups, if any, are left alone."
 
 
 (defun keyfreq-file-is-unlocked ()
-  ;; If the lock file exists....
-  (if (file-exists-p keyfreq-file-lock)
-      ;; If the process which has the lock does not exist
-      (if (not (memql (keyfreq-file-owner) (list-system-processes)))
-          ;; Delete the lock.  Another Emacs may have removed it between
-          ;; the check and the delete, which is a win, not an error.
-          (ignore-errors (delete-file keyfreq-file-lock))))
-  ;; Check again the lock existence (just in case...)
+  "Return non-nil when no live process holds the lock file.
+
+A lock left behind by a dead process -- or by a process whose PID a
+different program has since reused -- is removed rather than keeping
+every save skipped for the rest of the session."
+  (when (file-exists-p keyfreq-file-lock)
+    (when (keyfreq--lock-stale-p)
+      ;; Another Emacs may have removed it between the check and the
+      ;; delete, which is a win, not an error.
+      (ignore-errors (delete-file keyfreq-file-lock))))
   (not (file-exists-p keyfreq-file-lock)))
 
 (defun keyfreq--with-file-lock (function)
   "Call FUNCTION while holding `keyfreq-file-lock'."
   (unless (keyfreq-file-is-unlocked)
     (user-error "Keyfreq file is locked by another Emacs"))
-  (keyfreq-file-claim-lock)
+  (let ((claimed (keyfreq-file-claim-lock)))
+    (unless (eq claimed t)
+      (user-error "%s"
+                  (if (eq claimed 'held)
+                      (format "%s is held by another Emacs" keyfreq-file-lock)
+                    (format "Cannot create %s: %s"
+                            keyfreq-file-lock
+                            (or keyfreq--lock-failure "unknown error"))))))
   (unless (eq (keyfreq-file-owner) (emacs-pid))
     (user-error "Could not lock %s" keyfreq-file))
   (unwind-protect
@@ -2407,21 +3017,6 @@ backups, if any, are left alone."
 ;;; ------------------------------------------------------------------
 ;;; Persistence
 ;;; ------------------------------------------------------------------
-
-(defcustom keyfreq-incremental-save t
-  "If non-nil, merge `keyfreq-table' into `keyfreq-file' in place.
-
-A key that is already in the file keeps its line and only the
-counter after the dot is rewritten.  A key that is not in the
-file yet is appended as a new line, right before the closing
-parenthesis of the list.  Every other byte of the file is left
-untouched, so version control shows only the lines whose counter
-really changed.
-
-If nil, or if the file cannot be read as a keyfreq list, the
-whole file is regenerated from scratch."
-  :group 'keyfreq
-  :type 'boolean)
 
 (defvar keyfreq--corrupt-backup nil
   "Backup file created by the last `keyfreq-table-load' call, if any.")
@@ -2617,60 +3212,17 @@ patched safely; the caller then falls back to a full rewrite."
                 (keyfreq--write-file (buffer-string) target coding)))))
       (kill-buffer buffer))))
 
-(defun keyfreq--save-full (table)
-  "Regenerate `keyfreq-file' from TABLE merged with the file on disk.
+(defun keyfreq--rollup-dirty-p ()
+  "Return non-nil when `keyfreq-file' is known to lag behind the archives."
+  (and keyfreq--rollup-dirty
+       keyfreq-daily-archive
+       (equal keyfreq--rollup-dirty (expand-file-name keyfreq-file))))
 
-TABLE itself is never modified, so a failed write can safely be
-retried without counting the file contents twice."
-  (let ((merged (copy-hash-table table)))
-    (keyfreq--merge-file-into merged keyfreq-file)
-    (let ((content
-           (with-temp-buffer
-             ;; `keyfreq-list' accumulates by prepending, so its `no-sort'
-             ;; output lists the entries in reverse order.  Writing that
-             ;; directly means the next save reverses the file again and
-             ;; version control sees a full rewrite on every save, so put
-             ;; the natural order back.
-             (let ((l (reverse (cdr (keyfreq-list merged 'no-sort)))))
-               (insert "(")
-               (dolist (item l)
-                 (prin1 item (current-buffer))
-                 ;; One command per line keeps the file readable.
-                 (insert "\n"))
-               (insert ")"))
-             (buffer-string))))
-      (keyfreq--write-file content keyfreq-file
-                           (keyfreq--writing-coding-system
-                            (keyfreq--file-coding-system))))))
+(defun keyfreq--log-maintenance ()
+  "Repair the rollup and age the daily archives once a day.
 
-(defun keyfreq--write-rollup (pending)
-  "Write PENDING to `keyfreq-file', regenerating it if it cannot be patched."
-  (condition-case err
-      (progn
-        (if (and keyfreq-incremental-save
-                 (file-exists-p keyfreq-file)
-                 (> (file-attribute-size (file-attributes keyfreq-file)) 0))
-            (keyfreq--merge-in-place pending)
-          (keyfreq--save-full pending))
-        t)
-    (error
-     (message "keyfreq: in-place save failed (%s); regenerating file"
-              (error-message-string err))
-     (condition-case err
-         (progn (keyfreq--save-full pending) t)
-       (error
-        (message "keyfreq: cannot save %s: %s"
-                 keyfreq-file (error-message-string err))
-        nil)))))
-
-(defun keyfreq--save-locked (table)
-  "Write TABLE to disk, assuming this process holds the lock.
-
-The daily archive is written first and is authoritative; the rollup in
-`keyfreq-file' is a materialised view that can be rebuilt from it.
-Return non-nil when the data reached the disk.  TABLE is cleared only
-after the data is safely archived, so a failed write can be retried
-without losing or duplicating counters."
+Both are background chores that must not run after the append: a
+failure here cannot lose a counter, so it only reports."
   (when (keyfreq--rollup-dirty-p)
     (condition-case err
         (keyfreq--rebuild-rollup-locked)
@@ -2688,128 +3240,91 @@ without losing or duplicating counters."
         (keyfreq--compact-locked keyfreq-daily-retention
                                  keyfreq-monthly-retention)
       (error (message "keyfreq: compaction failed: %s"
-                      (error-message-string err)))))
-  (let ((pending (keyfreq--writable-table table)))
-    (when (keyfreq--fast-enabled-p)
-      (condition-case err
-          (keyfreq--save-chars)
-        (error (message "keyfreq: cannot write %s: %s"
-                        (keyfreq--char-file) (error-message-string err)))))
-    (if (zerop (hash-table-count pending))
-        ;; Everything in TABLE is filtered out, nothing to write.  Recorded
-        ;; keys may still be waiting though, and they must not be left in
-        ;; memory for the rest of the session.
-        (progn
-          (clrhash table)
-          (condition-case err
-              (keyfreq--save-keys)
-            (error (message "keyfreq: cannot write %s: %s"
-                            (keyfreq--key-file) (error-message-string err))))
-          t)
-      (let ((archived
-             (if keyfreq-daily-archive
-                 (condition-case err
-                     (progn (keyfreq--archive-day pending) t)
-                   (error
-                    (message "keyfreq: cannot write the daily archive (%s); keeping the counters for the next save"
-                             (error-message-string err))
-                    nil))
-               t)))
-        (cond
-         ((not archived) nil)           ; nothing written, keep the deltas
-         (t
-          (condition-case err
-              (keyfreq--save-keys)
-            (error (message "keyfreq: cannot write %s: %s"
-                            (keyfreq--key-file) (error-message-string err))))
-          (let ((ok (keyfreq--write-rollup pending)))
-            ;; Daily archives are authoritative; without them, retain
-            ;; deltas until the rollup write succeeds.
-            (when (or keyfreq-daily-archive ok)
-              (clrhash table))
-            (unless ok
-              (when keyfreq-daily-archive
-                (setq keyfreq--rollup-dirty (expand-file-name keyfreq-file))))
-            ok)))))))
+                      (error-message-string err))))))
 
-(defcustom keyfreq-lock-retries 50
-  "How many 0.1 second waits a mandatory save does on a locked file.
+(defun keyfreq--archive-logged-deltas (pending keys)
+  "Write the archive views for deltas that already reached the log.
 
-A mandatory save (when Emacs quits, or `keyfreq-save-now') waits for
-the other Emacs to release the lock; after this many waits it gives
-up and leaves the new counts in memory, to be saved by the next
-autosave.  Bounding the wait keeps Emacs from hanging on quit when
-another instance never lets go."
-  :group 'keyfreq
-  :type 'integer)
+The archive is additive, so the same delta must never be written twice:
+a failure parks it in `keyfreq--archive-pending' and the next save
+writes that leftover, not the whole in-memory table again.  Nothing here
+can lose a counter -- the log already holds them."
+  (when keyfreq-daily-archive
+    (dolist (job (list (list pending 'keyfreq--archive-pending
+                              #'keyfreq--archive-day "counter")
+                       (list keys 'keyfreq--archive-keys-pending
+                              #'keyfreq--archive-day-keys "key")))
+      (let ((delta (nth 0 job))
+            (symbol (nth 1 job))
+            (writer (nth 2 job)))
+        (let ((leftover (or (symbol-value symbol)
+                            (set symbol (make-hash-table :test 'equal)))))
+          (when (and delta (> (hash-table-count delta) 0))
+            (maphash (lambda (key count)
+                       (puthash key (+ (gethash key leftover 0) count) leftover))
+                     delta))
+          ;; A leftover from an earlier failed save is retried here even
+          ;; when this save counted nothing: the archive must catch up on
+          ;; its own, without waiting for a new key press to arrive.
+          (when (> (hash-table-count leftover) 0)
+            (condition-case err
+                (progn (funcall writer leftover) (clrhash leftover))
+              (error
+               (message "keyfreq: cannot write the %s archive (%s); will retry next save"
+                        (nth 3 job) (error-message-string err))))))))))
 
-(defun keyfreq--rollup-dirty-p ()
-  "Return non-nil when `keyfreq-file' is known to lag behind the archives."
-  (and keyfreq--rollup-dirty
-       keyfreq-daily-archive
-       (equal keyfreq--rollup-dirty (expand-file-name keyfreq-file))))
+(defun keyfreq-table-save (table &optional _mustsave)
+  "Append the deltas in TABLE to the log, then clear TABLE.
 
-(defun keyfreq--nothing-to-save-p (table)
-  "Return non-nil when neither counters nor recorded keys are waiting."
-  (and (zerop (hash-table-count table))
-       (zerop (hash-table-count keyfreq-key-table))
-       (or (null keyfreq--key-rollup-pending)
-           (zerop (hash-table-count keyfreq--key-rollup-pending)))
-       ;; A rollup that failed to update is still waiting for a repair,
-       ;; even when no new counters have arrived since.
-       (not (keyfreq--rollup-dirty-p))))
+One line of JSON is written; the snapshot, the all-time files and the
+daily views are materialised later, by compaction.  That order is what
+makes a crash cost at most the last two seconds: a record that reached
+the log is never re-derived from memory again.
 
-(defun keyfreq-table-save (table &optional mustsave)
-  "Append all values from the specified TABLE into the
-`keyfreq-file' as a sexp of an alist.  Then resets the TABLE
-if it was successfully merged.
+MUSTSAVE used to mean “wait for the file lock”.  Appends need no lock --
+two Emacsen interleave whole lines on an O_APPEND write -- so the argument
+is accepted for compatibility and ignored; only compaction takes the lock.
 
-The file is updated in place: an entry that already exists keeps
-its line and only its counter is rewritten, while unknown
-entries are appended right before the closing parenthesis.  Bind
-`keyfreq-incremental-save' to nil to regenerate the whole file
-instead.
-
-If MUSTSAVE is t, this function waits for the lock for up to
-`keyfreq-lock-retries' tenths of a second and saves once it gets
-it.  If the lock does not free up in time, TABLE is left untouched
-and the next save retries.  If MUSTSAVE is nil, it does nothing if
-the table cannot be saved."
+Return non-nil when the record reached the log, including when there was
+nothing to write.  A nil return means the counters are still in memory
+only, and the caller must not claim they were saved.  A failed daily
+archive does not affect the return value: its deltas wait in
+`keyfreq--archive-pending' and the next save writes them."
 
   ;; Materialise the hot-path counters before deciding whether there is
   ;; anything to write.
   (when (eq table keyfreq-table)
     (keyfreq--fast-flush))
-  ;; Avoid adding nothing to the file.  Recorded keys are a second thing
-  ;; worth writing, so an empty counter table alone is not a reason to
-  ;; skip the whole save.
-  (unless (keyfreq--nothing-to-save-p table)
-    (let ((done nil)
-          (attempts 0))
-      ;; Check that the lock file doesn't exist
-      (while (not done)
-        (if (not (keyfreq-file-is-unlocked))
-            ;; Somebody else is writing; retry only if we must.
-            (setq done (not mustsave))
-          ;; Lock the file
-          (keyfreq-file-claim-lock)
-          ;; Check that we have the lock
-          (if (not (eq (keyfreq-file-owner) (emacs-pid)))
-              (setq done (not mustsave))
-            (unwind-protect
-                (progn
-                  (keyfreq--save-locked table)
-                  (setq done t))
-              (keyfreq-file-release-lock))))
-        (when (and (not done) mustsave)
-          ;; We must save right now, so keep trying to get the lock --
-          ;; but never for ever: quitting Emacs must not hang here.
-          (setq attempts (1+ attempts))
-          (if (< attempts keyfreq-lock-retries)
-              (sleep-for 0.1)
-            (message "keyfreq: %s stayed locked; the new counts stay in memory"
-                     keyfreq-file)
-            (setq done t)))))))
+  (keyfreq--log-maintenance)
+  (let* ((pending (keyfreq--writable-table table))
+         (chars (keyfreq--log-delta keyfreq-char-table keyfreq--char-logged))
+         (keys (keyfreq--log-delta keyfreq-key-table keyfreq--key-logged))
+         (anything (or (> (hash-table-count pending) 0)
+                       (> (hash-table-count chars) 0)
+                       (> (hash-table-count keys) 0)))
+         (result nil))
+    (cond
+     ((not anything)
+      (clrhash table)
+      ;; Even an idle save retries an archive view that failed earlier.
+      (keyfreq--archive-logged-deltas nil nil)
+      (setq result t))
+     ;; The append comes first: one line, the cheapest write in the whole
+     ;; path, and the thing that makes the counters durable.  Archives are
+     ;; views written afterwards; if they fail their deltas wait in the
+     ;; pending tables and the next save writes those, not this delta again.
+     ((keyfreq--log-append pending chars keys)
+      (clrhash table)
+      (keyfreq--archive-logged-deltas pending keys)
+      (setq result t))
+     (t
+      (setq result nil)))
+    (when (let ((n (keyfreq--log-line-count)))
+            (and n (> n keyfreq-log-compact-records)))
+      (keyfreq--log-compact))
+    (setq keyfreq--last-save (cons result (current-time)))
+    result))
+
 
 (defun keyfreq-sort-file (&optional filename)
   "Rewrite FILENAME (default `keyfreq-file') with entries sorted by key.
@@ -2886,7 +3401,12 @@ callers decide what to do about a damaged file."
         (let ((coding-system-for-read (keyfreq--reading-coding-system)))
           (insert-file-contents file))
         (goto-char (point-min))
-        (skip-chars-forward " \t\n\r")
+        ;; The snapshot may carry a header comment naming the absorbed log;
+        ;; `read' skips it, so the shape check has to as well.  Done by hand:
+        ;; in a mode where `;' is not a comment character `forward-comment'
+        ;; would step over nothing at all.
+        (while (progn (skip-chars-forward " \t\n\r")
+                      (when (eq (char-after) ?\;) (forward-line 1) t)))
         (cond
          ((eobp))                       ; empty file: nothing to load
          ((eq (char-after) ?\()         ; the expected shape
@@ -2907,24 +3427,29 @@ callers decide what to do about a damaged file."
           (setq damaged t)
           (condition-case nil
               (let ((form (read (current-buffer))))
-                (setq entries (if (listp form) form (list form))))
+                ;; Only pairs are entries; a bare symbol is damage, not data.
+                (setq entries (and (listp form)
+                                   (delq nil (mapcar (lambda (e)
+                                                       (and (consp e) e))
+                                                     form)))))
             (error nil))))))
     (cons (nreverse entries) damaged)))
 
 (defun keyfreq--add-counts (table entries)
   "Add ENTRIES, a list of ((MODE . COMMAND) . COUNT), to TABLE."
   (dolist (entry entries)
-    (when (and (listp entry) (consp (car entry)) (integerp (cdr entry)))
-      (unless (keyfreq-match-p (cdr (car entry)))
-        (puthash (car entry)
-                 (+ (gethash (car entry) table 0) (cdr entry))
-                 table)))))
+    (let ((count (keyfreq--entry-count entry)))
+      (when count
+        (unless (keyfreq-match-p (cdr (car entry)))
+          (puthash (car entry)
+                   (+ (gethash (car entry) table 0) count)
+                   table))))))
 
 (defun keyfreq--merge-file-into (table file)
   "Add the counts in FILE to TABLE, salvaging a damaged FILE quietly.
 
 The quiet counterpart of `keyfreq-table-load': a damaged FILE is
-salvaged and copied aside, because `keyfreq--save-full' is about to
+salvaged and copied aside, because the snapshot is about to be rewritten
 replace it, but nothing is reported -- saving must not pop up a message."
   (let* ((read (keyfreq--read-counts file))
          (entries (car read))
@@ -2944,7 +3469,8 @@ statistics: the original is copied to
 `keyfreq-file.corrupt-<timestamp>' first, and every entry that can
 still be read is salvaged.  `keyfreq--corrupt-backup' names the
 backup that was created, if any."
-  (setq keyfreq--corrupt-backup nil)
+  (setq keyfreq--corrupt-backup nil
+        keyfreq--load-coerced 0)
   (when (eq table keyfreq-table)
     (keyfreq--fast-flush))
   (let* ((read (keyfreq--read-counts keyfreq-file))
@@ -2956,8 +3482,21 @@ backup that was created, if any."
       (message "keyfreq: %s looks damaged; kept a copy in %s and salvaged %d entries"
                keyfreq-file (or keyfreq--corrupt-backup "?") (length entries)))
     (keyfreq--add-counts table entries)
+    ;; The snapshot is only half the truth: every save appended a record
+    ;; that has not been folded into it yet.
+    (keyfreq--log-replay-into table)
+    (when (> keyfreq--load-coerced 0)
+      ;; Truncated rather than dropped, but the number the user sees is
+      ;; not the number the file held: say so instead of rounding in the dark.
+      (message "keyfreq: %d counters in %s were not integers; kept them truncated"
+               keyfreq--load-coerced keyfreq-file))
     (when (eq table keyfreq-table)
-      (keyfreq--load-chars))))
+      (keyfreq--load-chars)
+      ;; Whatever the two tables now hold is exactly what the disk holds:
+      ;; snapshot, sidecars and replayed log.  Marking it here keeps the
+      ;; next save from appending those counts a second time.
+      (setq keyfreq--char-logged (copy-hash-table keyfreq-char-table)
+            keyfreq--key-logged (copy-hash-table keyfreq-key-table)))))
 
 
 (defcustom keyfreq-autosave-timeout 600
@@ -3010,10 +3549,19 @@ and when emacs is killed."
 
 ;;;###autoload
 (defun keyfreq-save-now ()
-  "Save keyfreq data now."
+  "Save keyfreq data now, and say whether it reached the disk.
+
+Return non-nil on success.  This used to print \"data saved\" whatever
+happened, so a full disk or a lock that never freed looked like a
+successful save right up to the moment the counters were lost."
   (interactive)
-  (keyfreq-mustsave--do)
-  (message "keyfreq data saved into %s" keyfreq-file))
+  (if (keyfreq-mustsave--do)
+      (progn
+        (message "keyfreq: saved into %s" keyfreq-file)
+        t)
+    (message "keyfreq: NOT saved -- %d counters are still in memory; see the warning above"
+             (hash-table-count keyfreq-table))
+    nil))
 
 (provide 'keyfreq)
 

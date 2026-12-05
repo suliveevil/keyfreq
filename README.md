@@ -181,12 +181,12 @@ flowchart TD
     C1["1. Capture<br/>pre-command-hook + read-key advice"]
     C2["2. Buffer<br/>in-memory deltas: (major-mode . command) -> count"]
     C3["3. Trigger<br/>600s timer, Emacs quitting, or keyfreq-save-now"]
-    C4["4. Persist<br/>lock, daily archive, rollup, recorded keys"]
+    C4["4. Persist<br/>append one log line; views and snapshot follow"]
     C5["5. Serve<br/>keyfreq-show, keyfreq-html-v2, keyfreq-json"]
     C1 -->|counting events| C2
     C2 -->|waiting for the disk| C3
     C3 -->|a save is due| C4
-    C4 -->|three files| C5
+    C4 -->|log + views| C5
 ```
 
 ### Capturing: two entrances, two tables
@@ -210,36 +210,53 @@ hook records the key belonging to the *previous* command -- `keyfreq--last-keys`
 paired with `real-last-command` -- before it updates them, because the key is
 known before a command runs while the command is only certain once it has run.
 
-### Saving: one authoritative copy, one derived view
+### Saving: one log, one snapshot, views rebuilt on demand
 
-The order matters. The daily archive is authoritative and the cumulative file
-is a view that can always be regenerated from it, which is why a failed archive
-write keeps the counts but a failed rollup write does not.
+A save no longer rewrites the cumulative file. It appends one JSON line to
+`<keyfreq-file>.log`, and the snapshot is only rewritten during compaction. That
+is what keeps two Emacsen from queueing on a lock for every keystroke burst.
 
 ```mermaid
 flowchart TD
     T["Save requested<br/>timer, Emacs quitting, or keyfreq-save-now"]
-    L["Claim the PID lock<br/>give up after keyfreq-lock-retries tenths of a second"]
-    W["Build the pending set<br/>keyfreq--writable-table drops excluded commands"]
-    X["Write today's counter archive first"]
-    K["Archive today's keys, then merge them"]
-    R["Patch the cumulative rollup<br/>rebuild it first if it is dirty"]
-    D["Clear the deltas<br/>only once the data reached the disk"]
-    AF[("keyfreq-days/DATE.log<br/>authoritative")]
-    KF[("keyfreq-days/DATE.keys<br/>then keyfreq-file.keys")]
-    RF[("keyfreq-file<br/>a materialised view")]
-    T --> L --> W --> X --> K --> R --> D
-    X --> AF
-    K --> KF
-    R --> RF
-    X -.->|"archive failed: counts stay in memory for the next save"| W
+    F["Flush the fast counters, run daily upkeep<br/>no lock taken"]
+    D["Compute three deltas<br/>counters, characters, keys"]
+    A["Append one JSON line<br/>O_APPEND, create-lockfiles nil"]
+    V["Write daily archive and .keys views<br/>failure leaves a leftover for next save"]
+    C{"Log longer than keyfreq-log-compact-records?"}
+    R["Compaction: rename log aside,<br/>write snapshot naming it, fold only the tail"]
+    T --> F --> D --> A --> V --> C
+    C -->|yes| R
+    C -->|no| V
+    A -.->|"append failed: deltas stay in memory, save returns nil"| D
 ```
 
-A mandatory save waits at most five seconds for the lock and then leaves the
-counts in memory, so quitting Emacs can never hang on it. Both writers go
-through a temporary file and rename it into place, and a file that no longer
-parses is copied to `keyfreq-file.corrupt-<timestamp>` before its readable
-entries are salvaged.
+The log line is `{"v":…,"b":…,"s":…,"t":…,"d":[…],"k":[…]}`: version, boot id,
+sequence, epoch, counter deltas and key deltas. A missing or half-written line
+is skipped and reported, never merged twice.
+
+The snapshot still uses the old readable sexp format, with one header line:
+
+``` elisp
+;; keyfreq-absorbed: .emacs.keyfreq.log.compacting-20261206093000
+((emacs-lisp-mode . forward-sexp) . 42)
+```
+
+Reading is `snapshot + live log + any aside the snapshot does not name`. An aside
+that *is* named was already folded in, so it is deleted without replaying it.
+That single rule is what prevents double counting after a crash between "write
+snapshot" and "delete aside".
+
+Compaction is the only operation that takes the lock: rename the live log to
+`<log>.compacting-<stamp>`, read the aside until its size stops changing, write
+the snapshot, wait two 10 ms rounds to catch writers still holding the old inode,
+fold in only the *new* tail, then delete the aside. A lock held by another Emacs
+skips compaction and nothing else -- saves keep appending.
+
+If Emacs dies at the worst moment, the last autosave window (at most one
+`keyfreq-autosave-timeout`, 600 s by default, and typically the 2 s the fast
+counters hold) is what can be lost; the log itself is never truncated by a
+writer.
 
 ### Reading: three notions of time
 
@@ -303,13 +320,11 @@ same applies to the recorded-keys side file.
 the recorded keys and the whole daily-archive directory, plus both in-memory
 tables.  It deletes nothing when another Emacs holds the lock.
 
-One caveat on the lock: it is a local PID file.  It keeps two Emacsen on the
-*same machine* from clobbering each other; a home directory shared over the
-network with another machine is not covered, since a lock held there looks
-stale locally and is removed.  A mandatory save waits at most
-`keyfreq-lock-retries` tenths of a second for the lock and then leaves the new
-counts in memory for the next autosave, so quitting Emacs never hangs on it.
-
+One caveat on the lock: it is a local PID file, and it now guards only
+compaction.  It keeps two Emacsen on the *same machine* from compacting at the
+same time; a home directory shared over the network with another machine is not
+covered, since a lock held there looks stale locally and is removed.  Saving
+never waits for it, so quitting Emacs cannot hang on a lock.
 ### One file per day
 
 Cumulative counters can only answer "since the beginning", so the fork also
@@ -477,9 +492,10 @@ folder, which holds the inlined `style.css` and `script.js`:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `keyfreq-file` | `~/.emacs.keyfreq` | The cumulative statistics file. |
-| `keyfreq-file-lock` | `<file>.lock` | Lock file, so two Emacsen do not clobber each other. |
-| `keyfreq-incremental-save` | `t` | `nil` regenerates the whole file (the old behaviour). |
+| `keyfreq-file` | `~/.emacs.keyfreq` | The snapshot; rewritten only during compaction. |
+| `keyfreq-file-lock` | `<file>.lock` | Lock file for compaction only; saves never take it. |
+| `keyfreq-log-file` | `<file>.log` | The append-only log; the authoritative copy of every counted press. |
+| `keyfreq-log-compact-records` | `32` | Compact once the log exceeds this many lines. |
 | `keyfreq-daily-archive` | `t` | Keep one file per day; `nil` writes no directory at all. |
 | `keyfreq-daily-directory` | next to `keyfreq-file` | Where the daily archives live. |
 | `keyfreq-daily-retention` | `nil` | Days of daily archives to keep; older ones are folded into a file per month.  `nil` keeps every day.  At least 30. |
@@ -492,25 +508,25 @@ folder, which holds the inlined `style.css` and `script.js`:
 | `keyfreq-excluded-commands` | `nil` | Commands that are never counted (noise such as `mouse-*`). |
 | `keyfreq-excluded-regexp` | `nil` | Regexps of commands that are never counted.  Compiled once per value; an entry that does not compile is reported once and ignored, and `setopt` refuses it. |
 | `keyfreq-autosave-timeout` | `600` | Seconds between automatic saves. |
-| `keyfreq-lock-retries` | `50` | Tenths of a second a mandatory save waits for the lock before giving up; the counts stay in memory for the next autosave. |
 
 ## Running the tests
 
-All three suites are [ERT](https://www.gnu.org/software/emacs/manual/html_node/ert/)
-suites, and all three need the runner on the command line -- loading a file no
+All six suites are [ERT](https://www.gnu.org/software/emacs/manual/html_node/ert/)
+suites, and all six need the runner on the command line -- loading a file no
 longer runs its tests:
 
 ``` sh
-emacs -Q --batch -l test/keyfreq-tests.el      -f ert-run-tests-batch-and-exit
-emacs -Q --batch -l test/keyfreq-html-tests.el -f ert-run-tests-batch-and-exit
-emacs -Q --batch -l test/keyfreq-ert-tests.el  -f ert-run-tests-batch-and-exit
+./verify/run-checks.sh    # all six suites plus the Python model checker
 ```
 
-| Suite | Tests | Assertions | What it covers |
-| --- | --- | --- | --- |
-| `test/keyfreq-tests.el` | 42 | 160 | Saving, locking, archives, compaction, recorded keys, the rollup. |
-| `test/keyfreq-html-tests.el` | 19 | 83 | The HTML report: escaping, anchors, heat map, periods, sorting. |
-| `test/keyfreq-ert-tests.el` | 13 | 37 | Regressions for what was broken and fixed in this fork. |
+| Suite | Tests | What it covers |
+| --- | --- | --- |
+| `test/keyfreq-tests.el` | 39 | Saving, logging, archives, compaction, recorded keys, the rollup. |
+| `test/keyfreq-html-tests.el` | 19 | The HTML report: escaping, anchors, heat map, periods, sorting. |
+| `test/keyfreq-ert-tests.el` | 22 | Regressions for what was broken and fixed in this fork. |
+| `test/keyfreq-fast-tests.el` | 5 | The fast counter path and its flush. |
+| `test/keyfreq-adversarial-tests.el` | 16 | Torn writes, failed archives, live locks, two Emacsen, PID reuse. |
+| `test/keyfreq-property-tests.el` | 6 | Round-trip properties of load/save over generated inputs. |
 
 `ert-run-tests-batch-and-exit` exits non-zero when something fails, so the
 suites work in CI as they are.  A single test, or everything matching a
@@ -526,7 +542,7 @@ emacs -Q --batch -l test/keyfreq-tests.el \
 Interactively, `M-x ert` runs them with the usual ERT buffer, and
 `M-x ert-run-tests-recently-failed` re-runs only what just failed.
 
-All three build their own fixtures in a temporary directory, never touch your
+All six build their own fixtures in a temporary directory, never touch your
 real `keyfreq-file`, and remove that directory when Emacs exits.  The tests do
 not depend on each other: ERT runs them in an order of its own, and each one
 also passes when run alone.
@@ -656,16 +672,16 @@ memory so no day of keys is silently dropped.
 
 ### Saving and robustness (earlier changes)
 
-* Save in place: a key that is already in the file keeps its line and only its
-  counter is rewritten, so version control shows only the lines that really
-  changed.  The whole file is regenerated only when it cannot be parsed.
+* Saving appends one line to `<keyfreq-file>.log`; the snapshot is rewritten
+  only during compaction, so version control sees one changed file per
+  compaction instead of a rewritten table on every save.
 * Writes go through a temporary file and an atomic rename, and a failed write
   never corrupts the in-memory table.
 * `keyfreq-sort-file` normalises the file on demand.
-* A mandatory save gives up on a live lock after `keyfreq-lock-retries` tenths
-  of a second instead of hanging Emacs on quit.
-* `keyfreq-reset` also deletes the recorded keys and the daily archives, and no
-  longer clears the tables when it cannot lock.  Turning `keyfreq-mode` off
+* Saving never waits for the lock: only compaction claims it, so quitting
+  Emacs cannot hang on another Emacs.
+* `keyfreq-reset` also deletes the recorded keys, the daily archives and the
+  log, and no longer clears the tables when it cannot lock.  Turning `keyfreq-mode` off
   removes the prompt advice.
 * A damaged keys file is backed up and rewritten instead of failing on every
   later save.

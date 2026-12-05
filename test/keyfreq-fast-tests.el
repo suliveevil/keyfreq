@@ -131,7 +131,10 @@
              (dotimes (_ 5) (keyfreq-pre-command-hook))
              (keyfreq-table-save table t)
              (should (= 0 (hash-table-count table)))
-             (should (file-exists-p (keyfreq--char-file)))
+             ;; Characters travel in the log now; the sidecar is a
+             ;; compaction-time view.
+             (should (cl-some (lambda (record) (gethash "d" record))
+                              (car (keyfreq--log-read (keyfreq--log-path)))))
              (let ((table2 (make-hash-table :test 'equal))
                    (keyfreq-char-table (make-hash-table :test 'equal)))
                (let ((keyfreq-table table2)

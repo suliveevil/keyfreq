@@ -20,8 +20,7 @@ body {
     /* one table at a time, so the page is a single column now */
     max-width: 1180px;
     margin: 0 auto;
-    /* clear the 60px fixed skip bar plus breathing room */
-    padding: 88px 32px 64px 32px;
+    padding: 48px 32px 64px 32px;
 }
 
 h1 {
@@ -49,8 +48,8 @@ h2 {
     font-size: 24px;
     font-weight: 600;
     border-left: 4px solid #b00000;
-    /* keep the heading clear of the fixed skip bar after an anchor jump */
-    scroll-margin-top: 76px;
+    /* keep the heading clear at the top of the viewport after an anchor jump */
+    scroll-margin-top: 24px;
     word-break: break-word;
 }
 
@@ -72,6 +71,9 @@ table th {
 }
 
 table th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     background: #3c433c;
     color: #fff;
     font-weight: 600;
@@ -118,6 +120,47 @@ tbody td:nth-child(4):empty::after {
     color: #bbb;
 }
 
+/* A table whose shortcut cells are all empty hides the column instead of
+   spending a third of the width on dashes.  `table-layout: auto` lets the
+   remaining three columns use the freed space. */
+table.no-shortcuts,
+table.sparse-shortcuts {
+    table-layout: auto;
+}
+
+table.no-shortcuts th:nth-child(4),
+table.no-shortcuts td:nth-child(4) {
+    display: none;
+}
+
+/* Sparse shortcut data gets a narrow column instead of a third of the
+   page; the few bindings that exist still line up. */
+table.sparse-shortcuts td:nth-child(4),
+table.sparse-shortcuts th:nth-child(4) {
+    width: 20%;
+}
+
+/* ---------- top keys (text alternative to the canvas colours) ---------- */
+
+.top-keys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin: 4px 0 6px 0;
+    padding: 0;
+    list-style: none;
+    color: #444;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.top-keys li {
+    padding: 2px 8px;
+    border: 1px solid #e3e3e6;
+    border-radius: 999px;
+    background: #fafafa;
+}
+
 /* ---------- heat map ---------- */
 
 .empty {
@@ -138,64 +181,6 @@ canvas {
 
 canvas[hidden] {
     display: none;
-}
-
-/* ---------- skip bar ---------- */
-
-.skipbar {
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 10;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    height: 60px;
-    padding: 0 20px;
-    background: #e9e9e9;
-    border-bottom: 1px solid #ccc;
-    color: #333;
-    font-weight: 600;
-}
-
-.skipbar label {
-    flex: none;
-}
-
-.skipbar input {
-    width: 260px;
-    max-width: 40vw;
-    padding: 8px 10px;
-    border: 1px solid #bbb;
-    background: #fff;
-    font: inherit;
-    font-weight: 400;
-}
-
-.skipbar input[aria-invalid="true"] {
-    border-color: #b00000;
-    background: #fff4f4;
-}
-
-.skipbar button {
-    padding: 8px 20px;
-    border: none;
-    background: #b00000;
-    color: #fff;
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-}
-
-.skipbar button:hover {
-    background: #8d0000;
-}
-
-#skiperror {
-    font-weight: 400;
-    font-size: 13px;
-    color: #b00000;
 }
 
 :focus-visible {
@@ -226,30 +211,17 @@ canvas[hidden] {
         font-size: 11px;
     }
 
-    .skipbar {
-        position: static;
-        flex-wrap: nowrap;
-        height: auto;
-        padding: 10px 16px;
-    }
-
-    .skipbar input {
-        flex: 1 1 auto;
-        width: auto;
-        min-width: 0;
-        max-width: none;
-    }
-
     h2 {
         font-size: 20px;
-        scroll-margin-top: 8px;
+        scroll-margin-top: 12px;
     }
 }
 
 /* ---------- print ---------- */
 
 @media print {
-    .skipbar {
+    .controls,
+    .filter-status {
         display: none;
     }
 
@@ -322,14 +294,15 @@ canvas[hidden] {
     gap: 6px;
 }
 
-.controls .modes-total {
+.filter-status {
     margin-left: auto;
-    color: #8a8a90;
+    color: #5f5f66;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
 }
 
-.controls select {
+.controls select,
+.controls input[type="search"] {
     max-width: 240px;
     padding: 5px 8px;
     border: 1px solid #cfcfd4;
@@ -339,8 +312,12 @@ canvas[hidden] {
     font-size: 13px;
 }
 
+.controls input[type="search"] {
+    width: 200px;
+}
+
 .scope {
-    color: #888;
+    color: #5f5f66;
     font-variant-numeric: tabular-nums;
 }
 
@@ -370,13 +347,21 @@ canvas[hidden] {
 
 .hint {
     margin: 6px 0 0 0;
-    color: #8a8a8f;
+    color: #5f5f66;
     font-size: 12px;
 }
 
 @media (prefers-color-scheme: dark) {
     body {
         background: #151517;
+        color: #e8e8ea;
+    }
+
+    h1 {
+        color: #ff6b6b;
+    }
+
+    h2 {
         color: #e8e8ea;
     }
 
@@ -392,7 +377,8 @@ canvas[hidden] {
         color: #b9b9bf;
     }
 
-    .controls select {
+    .controls select,
+    .controls input[type="search"] {
         background: #26262a;
         border-color: #44444b;
         color: #e8e8ea;
@@ -414,11 +400,24 @@ canvas[hidden] {
     .summary,
     .hint,
     .scope {
-        color: #9a9aa0;
+        color: #b4b4ba;
+    }
+
+    /* the shortcut column used to stay #333 on a #151517 page */
+    tbody td:nth-child(4) {
+        color: #d6d6dc;
+    }
+
+    .empty {
+        background: #232326;
+        border-left-color: #4a4a52;
+        color: #b4b4ba;
+    }
+
+    .filter-status {
+        color: #b4b4ba;
     }
 }
-
-/* keep long mode names on one line in the sidebar */
 
 /* ---------- sortable columns ---------- */
 
@@ -461,12 +460,6 @@ th[aria-sort="descending"] button.sort::after {
     th button.sort:focus-visible {
         outline-color: #ff6b6b;
     }
-
-    .nav-sort select {
-        background: #26262a;
-        border-color: #44444b;
-        color: #e8e8ea;
-    }
 }
 
 /* only the selected mode's table is shown */
@@ -501,5 +494,16 @@ tbody tr[hidden] {
         border-color: #ff6b6b;
         background: #3a1d1d;
         color: #ff9a9a;
+    }
+}
+
+@media (prefers-color-scheme: dark) {
+    .top-keys {
+        color: #c9c9cf;
+    }
+
+    .top-keys li {
+        background: #232326;
+        border-color: #34343a;
     }
 }

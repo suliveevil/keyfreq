@@ -11,15 +11,15 @@
 
 ```
 verify/
-├── run-checks.sh           # 不需要 Java：ERT 五套 + 纯 Python 模型；有 jar 时顺带跑 TLC
+├── run-checks.sh           # 不需要 Java：ERT 六套 + 纯 Python 模型；有 jar 时顺带跑 TLC
 ├── run-tlc.sh              # 只跑 TLC（需要 Java）
 ├── py/
 │   └── modelcheck.py       # 纯 Python 显式状态模型检验器，零依赖
 └── tla/
     ├── KeyfreqCapture.tla  # 按键采集：每命令一次、归属正确、prompt 一次
-    ├── KeyfreqStore.tla    # 保存事务：归档完整、脏 rollup 最终修复
+    ├── KeyfreqStore.tla    # 日志 + 快照：持久等价、aside 只吸收一次
     ├── KeyfreqCompact.tla  # 压缩：不累加、不翻倍、层间不重叠
-    ├── KeyfreqLock.tla     # 文件锁：互斥、只释放自己的锁
+    ├── KeyfreqLock.tla     # 压缩锁：互斥、压缩必持锁、只释放自己的锁
     └── *.cfg               # 每个模块的 fixed / buggy 配置
 ```
 
@@ -27,20 +27,20 @@ verify/
 
 TLA+ 本身离不开 JVM：TLC 和 Apalache 都跑在 Java 上，没有纯 Python 或纯 JS 的官方模型检验器。所以不装 Java 有两条路：
 
-1. **换检验器，用同一套模型**：`verify/py/modelcheck.py` 是一个零依赖的显式状态模型检验器，把四个 `.tla` 模块逐行移植成 Python，并额外补了一个未进 TLA 的模式生命周期模型，在同样的常量下穷举同样的状态空间，检查同样的不变量，并对 `dirty ~> ~dirty` 做弱公平性下的公平回路搜索。
-2. **只跑回归测试**：`test/*.el` 五套 ERT 不需要任何外部工具。
+1. **换检验器，用同一套模型**：`verify/py/modelcheck.py` 是一个零依赖的显式状态模型检验器，把四个 `.tla` 模块逐行移植成 Python，并额外补了一个未进 TLA 的模式生命周期模型，在同样的常量下穷举同样的状态空间，检查同样的不变量，并对“某条活性属性”做弱公平性下的公平回路搜索（当前四个 TLA 模型只检查安全不变量，活性检查留给模式模型）。
+2. **只跑回归测试**：`test/*.el` 六套 ERT 不需要任何外部工具。
 
 推荐第一条，因为它保留了“穷举所有交错”的性质，而不只是几个固定场景：
 
 ```sh
-python3 verify/py/modelcheck.py           # 十二次运行，约 1 秒
+python3 verify/py/modelcheck.py           # 十三次运行，约 1 秒
 python3 verify/py/modelcheck.py --trace   # 打印反例路径
 ./verify/run-checks.sh                    # ERT + Python 模型（有 jar 时加跑 TLC）
 ```
 
 移植的可信度靠两件事保证，而不是靠“看起来像”：
 
-- **状态数必须与 TLC 完全一致**：fixed 配置的可达状态数分别是 13210 / 20 / 49 / 12，`modelcheck.py` 把这四个数字写死成断言，移植一旦走样就会失败；
+- **状态数必须与 TLC 完全一致**：fixed 配置的可达状态数分别是 13210 / 50 / 49 / 20，另外两个 buggy 配置的 15 / 14 也写死，`modelcheck.py` 把这四个数字写死成断言，移植一旦走样就会失败；
 - **fixed 必须无违反、buggy 必须违反指定不变量**：与 `run-tlc.sh` 的断言完全相同。
 
 两者在有 TLC 对照的九次运行上结论一致（Python 版与 TLC 报出同一批不变量）。差异只在实现细节：
@@ -118,28 +118,28 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 
 ## 模型二：KeyfreqStore
 
-对应 `keyfreq--save-locked`、`keyfreq--save-keys`、`keyfreq--nothing-to-save-p`、`keyfreq--rollup-dirty-p`。
+对应 `keyfreq-table-save`、`keyfreq--log-append`、`keyfreq--log-compact-1`、`keyfreq--log-fold`、`keyfreq--archive-logged-deltas`。
 
-状态：`accepted`（已接受按键）、`mem`（内存计数）、`keysMem`（内存按键）、`day`（日归档）、`keyday`（按键日归档）、`rollup`（总表）、`keyfile`（按键总表）、`dirty`。
+状态：`accepted`（已接受按键）、`mem`（内存计数）、`log`（活日志）、`snapshot`（快照）、`day`（日归档视图）、`aside`（压缩暂存文件）、`named`（快照头部是否已点名该 aside）。
 
-动作：`Press`（计数进内存）、`Save`（先写日归档，再写总表；总表可失败并置脏）、`Repair`（从日归档重建总表）、`Skip`（空闲 tick）。
+动作：`Press`（计数进内存）、`Save`（追加一行日志，再写日归档视图）、`CompactRename`（活日志改名为 aside）、`CompactSnapshot`（快照吸收 aside 并在头部点名）、`CompactCleanup`（删除已吸收的 aside）、`Skip`。
 
-不变量与活性：
+不变量：
 
-- `ArchiveComplete`：`day + mem = accepted`，没有计数只存在于易失内存。
-- `CleanRollupExact`：不脏时总表等于日归档。
-- `RollupNotAhead`：总表永远不领先于日归档。
-- `KeyRollupExact`：按键总表等于按键日归档。
-- `DirtyIsRepaired`：`dirty ~> ~dirty`，脏标记最终被清掉。
+- `DurableEqualsAccepted`：`snapshot + log + 未点名的 aside + mem = accepted`，在 rename 与写快照之间也成立。
+- `ArchiveComplete`：`day + mem = accepted`，已保存的计数都在日归档视图里。
+- `ArchiveNotAhead` / `SnapshotNotAhead`：任何视图都不比已接受按键多。
+- `ReaderNeverAhead`：读者按“快照 + 活日志 + 未点名 aside”计算，不会超过 `accepted - mem`。
 
 结果：
 
 | 配置 | 结果 |
 |------|------|
-| fixed（`RollupFails = TRUE`、`RepairEnabled = TRUE`） | 通过；47 生成 / 20 可达 |
-| `RepairEnabled = FALSE` | `DirtyIsRepaired` 违反；23 生成 / 10 可达 |
+| fixed（`DeleteMode = "after-absorbed"`） | 通过；131 生成 / 50 可达，深度 12 |
+| `DeleteMode = "before-absorbed"` | `DurableEqualsAccepted` 违反；24 生成 / 15 可达 |
+| `DeleteMode = "double-count"`（读者重放被点名的 aside） | `ReaderNeverAhead` 违反；约 14 可达 |
 
-反例路径：计数 → 保存 → 总表写失败但日归档成功 → 内存清空、`dirty = TRUE` → 之后不再有新按键 → 旧的 `keyfreq--nothing-to-save-p` 认为“无事可做”，永不重建，脏标记永久停留。修复后，脏标记本身就算“有活要干”。
+第一条反例就是旧压缩的真实事故：先删日志、后写快照，rename 之后写进旧 inode 的记录随删除一起消失。第二条是读者侧的对称错误：快照已经吸收了 aside，再回放一次就翻倍。
 
 ## 模型三：KeyfreqCompact
 
@@ -173,25 +173,29 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 
 ## 模型四：KeyfreqLock
 
-对应 `keyfreq-file-claim-lock`、`keyfreq-file-release-lock`、`keyfreq-file-is-unlocked`、`keyfreq--with-file-lock`。
+对应 `keyfreq-file-claim-lock`、`keyfreq-file-release-lock`、`keyfreq-file-is-unlocked`、`keyfreq--with-file-lock`、`keyfreq--log-compact`。
 
-状态：`fileExists`、`thinksHeld[p]`（每个进程是否认为自己持锁）、`alive[p]`。
+锁的职责已收缩到压缩：保存只追加一行，不需要互斥。模型里 `Append` 永远可用且不改变状态，就是这个事实的写法。
 
-动作：`Acquire`、`Die`（持锁进程死亡，留下锁文件）、`StaleReclaim`（确认 PID 已死后回收）、`ReleaseOwn`（只释放自己的锁）、`ReleaseAny`（任何人都能删锁文件——缺陷）。
+状态：`fileExists`、`thinksHeld[p]`、`compacting[p]`、`alive[p]`。
+
+动作：`Append`（不取锁）、`Acquire`、`Compact`（持锁进入压缩）、`FinishCompact`、`Die`、`StaleReclaim`、`ReleaseOwn`（只释放自己的锁）、`ReleaseAny`（任何人都能删锁文件——缺陷）。
 
 不变量：
 
 - `MutualExclusion`：两个活进程不会同时认为自己持锁。
-- `FileHasOwner`：锁文件存在时必有记录的所有者（所有者可能已死，这正是陈旧锁回收的入口）。
+- `AtMostOneCompaction`：不会有两个进程同时压缩。
+- `CompactionImpliesHeld`：压缩一定发生在本进程持有的锁之下。
+- `FileHasOwner`：锁文件存在时必有记录的所有者。
 
 结果：
 
 | 配置 | 结果 |
 |------|------|
-| fixed（`ReleaseMode = "owner"`） | 通过；27 生成 / 12 可达 |
-| `ReleaseMode = "any"` | `MutualExclusion` 违反；25 生成 / 15 可达 |
+| fixed（`ReleaseMode = "owner"`） | 通过；65 生成 / 20 可达 |
+| `ReleaseMode = "any"` | `MutualExclusion` 违反；44 生成 / 20 可达 |
 
-反例：A 认领锁 → B 无条件删掉锁文件（B 并不是所有者）→ B 再认领 → A、B 都活着且都认为自己持锁。修复后的代码在释放前比较锁内 PID，删除失败也容忍文件已缺失。
+反例：A 认领 → B 无条件删锁 → B 再认领 → A、B 都活着且都认为自己持锁。修复后释放前比较锁内 PID，删除失败也容忍文件已缺失。
 
 ## 模型五：KeyfreqModes
 
@@ -239,6 +243,6 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 | 模型 | 代码入口 |
 |------|----------|
 | `KeyfreqCapture` | `keyfreq-pre-command-hook` (400)、`keyfreq--record-keys` (444)、`keyfreq--record-prompt` (355) |
-| `KeyfreqStore` | `keyfreq-table-save` (2482)、`keyfreq--save-locked` (2391)、`keyfreq--save-keys` (488) |
+| `KeyfreqStore` | `keyfreq-table-save`、`keyfreq--log-append`、`keyfreq--log-compact-1`、`keyfreq--log-fold` |
 | `KeyfreqCompact` | `keyfreq--compact-move` (1284)、`keyfreq--compact-commit` (1202)、`keyfreq--compact-finish` (1255) |
-| `KeyfreqLock` | `keyfreq-file-release-lock` (2105)、`keyfreq-file-is-unlocked` (2110)、`keyfreq--with-file-lock` (2120) |
+| `KeyfreqLock` | `keyfreq-file-claim-lock`、`keyfreq-file-is-unlocked`、`keyfreq--with-file-lock`、`keyfreq--log-compact` |

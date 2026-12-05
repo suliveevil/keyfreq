@@ -12,7 +12,7 @@ Two things make it trustworthy rather than a toy:
 
 * the models are a line-by-line port of the `.tla` modules, and
 * the fixed configurations must reproduce TLC's distinct-state counts
-  exactly (13210 / 20 / 49 / 12).  A port that drifted would not.
+  exactly (13210 / 50 / 49 / 20).  A port that drifted would not.
 
 Every configuration is run twice in spirit: the fixed one must find no
 violation, the buggy one must find the specific violation the fix addresses.
@@ -455,73 +455,93 @@ def capture_model(advice_set, nesting, guard, use_current_mode,
 # Model B -- store (verify/tla/KeyfreqStore.tla)
 # --------------------------------------------------------------------------
 
-def store_model(max_presses=3, rollup_fails=True, repair_enabled=True):
-    """State: (accepted, mem, keysMem, rollup, day, keyfile, keyday, dirty)."""
+def store_model(max_presses=3, delete_mode="after-absorbed"):
+    """State: (accepted, mem, log, snapshot, day, aside, named).
+
+    `delete_mode` picks the compaction under test: the fixed one deletes an
+    aside only after the snapshot has absorbed and named it; the buggy one
+    ("before-absorbed") deletes it first, which is exactly the old
+    `delete-file log' that lost a concurrent save's records.
+    """
 
     def press(state):
-        (accepted, mem, keys_mem, rollup, day, keyfile, keyday, dirty) = state
+        (accepted, mem, log, snapshot, day, aside, named) = state
         if accepted >= max_presses:
             return []
-        return [(accepted + 1, mem + 1, keys_mem + 1, rollup, day, keyfile,
-                 keyday, dirty)]
+        return (accepted + 1, mem + 1, log, snapshot, day, aside, named),
 
     def save(state):
-        (accepted, mem, keys_mem, rollup, day, keyfile, keyday, dirty) = state
+        (accepted, mem, log, snapshot, day, aside, named) = state
         if mem <= 0:
             return []
-        new_day = day + mem
-        new_keyday = keyday + keys_mem
-        new_keyfile = keyfile + keys_mem
-        if rollup_fails:
-            return [(accepted, 0, 0, rollup, new_day, new_keyfile, new_keyday,
-                     True)]
-        return [(accepted, 0, 0, rollup + mem, new_day, new_keyfile,
-                 new_keyday, False)]
+        return (accepted, 0, log + mem, snapshot, day + mem, aside, named),
 
-    def repair(state):
-        (accepted, mem, keys_mem, rollup, day, keyfile, keyday, dirty) = state
-        if not (repair_enabled and dirty and mem == 0 and keys_mem == 0):
+    def compact_rename(state):
+        (accepted, mem, log, snapshot, day, aside, named) = state
+        if log <= 0 or aside > 0 or named:
             return []
-        return [(accepted, mem, keys_mem, day, day, keyfile, keyday, False)]
+        return (accepted, mem, 0, snapshot, day, log, named),
+
+    def compact_snapshot(state):
+        (accepted, mem, log, snapshot, day, aside, named) = state
+        if aside <= 0 or named:
+            return []
+        return (accepted, mem, log, snapshot + aside, day, aside, True),
+
+    def compact_cleanup(state):
+        (accepted, mem, log, snapshot, day, aside, named) = state
+        if aside <= 0:
+            return []
+        if not (named or delete_mode == "before-absorbed"):
+            return []
+        return (accepted, mem, log, snapshot, day, 0, False),
 
     def skip(state):
         return [state]
 
-    init = (0, 0, 0, 0, 0, 0, 0, False)
-    actions = [("Press", press), ("Save", save), ("Repair", repair),
+    init = (0, 0, 0, 0, 0, 0, False)
+    actions = [("Press", press), ("Save", save),
+               ("CompactRename", compact_rename),
+               ("CompactSnapshot", compact_snapshot),
+               ("CompactCleanup", compact_cleanup),
                ("Skip", skip)]
 
     def type_ok(state):
-        return all(0 <= v <= max_presses for v in state[:7]) and \
-            isinstance(state[7], bool)
+        return all(0 <= v <= max_presses for v in state[:6]) and \
+            isinstance(state[6], bool)
+
+    def durable(state):
+        (accepted, mem, log, _snapshot, _day, aside, named) = state
+        return (state[3] + log + (0 if named else aside) + mem) == accepted
 
     def archive_complete(state):
         return state[4] + state[1] == state[0]
 
-    def key_archive_complete(state):
-        return state[6] + state[2] == state[0]
+    def archive_not_ahead(state):
+        return state[4] <= state[0]
 
-    def clean_rollup_exact(state):
-        return state[7] or state[3] == state[4]
+    def snapshot_not_ahead(state):
+        return state[3] <= state[0]
 
-    def rollup_not_ahead(state):
-        return state[3] <= state[4]
+    def reader(state):
+        (accepted, mem, log, snapshot, _day, aside, _named) = state
+        unnamed = 0 if state[6] else aside
+        if delete_mode == "double-count":
+            unnamed = aside
+        return snapshot + log + unnamed
 
-    def key_rollup_exact(state):
-        return state[5] == state[6]
+    def reader_never_ahead(state):
+        return reader(state) <= state[0] - state[1]
 
     invariants = {
         "TypeOK": type_ok,
+        "DurableEqualsAccepted": durable,
         "ArchiveComplete": archive_complete,
-        "KeyArchiveComplete": key_archive_complete,
-        "CleanRollupExact": clean_rollup_exact,
-        "RollupNotAhead": rollup_not_ahead,
-        "KeyRollupExact": key_rollup_exact,
+        "ArchiveNotAhead": archive_not_ahead,
+        "SnapshotNotAhead": snapshot_not_ahead,
+        "ReaderNeverAhead": reader_never_ahead,
     }
-    liveness = {
-        "DirtyIsRepaired": (lambda s: s[7], ["Press", "Save", "Repair"]),
-    }
-    return init, actions, invariants, liveness
+    return init, actions, invariants, None
 
 
 # --------------------------------------------------------------------------
@@ -682,33 +702,68 @@ PROCS = ("A", "B")
 
 
 def lock_model(release_mode="owner"):
-    """State: (fileExists, thinksHeld, alive) with the last two as tuples."""
+    """State: (fileExists, thinksHeld, compacting, alive).
+
+    The lock now guards compaction only: `Append' is always enabled and
+    changes nothing, which is how the model records that saves no longer
+    queue behind another Emacs' lock.
+    """
+
+    def append(proc):
+        def action(state):
+            if not state[3][PROCS.index(proc)]:
+                return []
+            return [state]
+        return action
 
     def acquire(proc):
         def action(state):
-            file_exists, thinks_held, alive = state
+            file_exists, thinks_held, compacting, alive = state
             pi = PROCS.index(proc)
-            if file_exists or thinks_held[pi]:
+            if file_exists or thinks_held[pi] or not alive[pi]:
                 return []
             new_held = list(thinks_held)
             new_held[pi] = True
-            return [(True, tuple(new_held), alive)]
+            return [(True, tuple(new_held), compacting, alive)]
+        return action
+
+    def compact(proc):
+        def action(state):
+            file_exists, thinks_held, compacting, alive = state
+            pi = PROCS.index(proc)
+            if compacting[pi] or not file_exists or not thinks_held[pi] \
+               or not alive[pi]:
+                return []
+            new_compacting = list(compacting)
+            new_compacting[pi] = True
+            return [(file_exists, thinks_held, tuple(new_compacting), alive)]
+        return action
+
+    def finish_compact(proc):
+        def action(state):
+            file_exists, thinks_held, compacting, alive = state
+            pi = PROCS.index(proc)
+            if not compacting[pi]:
+                return []
+            new_compacting = list(compacting)
+            new_compacting[pi] = False
+            return [(file_exists, thinks_held, tuple(new_compacting), alive)]
         return action
 
     def die(proc):
         def action(state):
-            file_exists, thinks_held, alive = state
+            file_exists, thinks_held, compacting, alive = state
             pi = PROCS.index(proc)
             if not alive[pi]:
                 return []
             new_alive = list(alive)
             new_alive[pi] = False
-            return [(file_exists, thinks_held, tuple(new_alive))]
+            return [(file_exists, thinks_held, compacting, tuple(new_alive))]
         return action
 
     def stale_reclaim(proc):
         def action(state):
-            file_exists, thinks_held, alive = state
+            file_exists, thinks_held, compacting, alive = state
             pi = PROCS.index(proc)
             if not file_exists or not alive[pi] or thinks_held[pi]:
                 return []
@@ -719,35 +774,43 @@ def lock_model(release_mode="owner"):
                 new_held = list(thinks_held)
                 new_held[pi] = True
                 new_held[xi] = False
-                results.append((True, tuple(new_held), alive))
+                new_compacting = list(compacting)
+                new_compacting[xi] = False
+                results.append((True, tuple(new_held), tuple(new_compacting),
+                                alive))
             return results
         return action
 
     def release_own(proc):
         def action(state):
-            file_exists, thinks_held, alive = state
+            file_exists, thinks_held, compacting, alive = state
             pi = PROCS.index(proc)
-            if not (file_exists and thinks_held[pi] and alive[pi]):
+            if not (file_exists and thinks_held[pi] and alive[pi]) \
+               or compacting[pi]:
                 return []
             new_held = list(thinks_held)
             new_held[pi] = False
-            return [(False, tuple(new_held), alive)]
+            return [(False, tuple(new_held), compacting, alive)]
         return action
 
     def release_any(proc):
         def action(state):
-            file_exists, thinks_held, alive = state
+            file_exists, thinks_held, compacting, alive = state
             pi = PROCS.index(proc)
-            if not (file_exists and alive[pi]):
+            if not (file_exists and alive[pi]) or compacting[pi]:
                 return []
             new_held = list(thinks_held)
             new_held[pi] = False
-            return [(False, tuple(new_held), alive)]
+            return [(False, tuple(new_held), compacting, alive)]
         return action
 
-    init = (False, tuple(False for _ in PROCS), tuple(True for _ in PROCS))
+    init = (False, tuple(False for _ in PROCS),
+            tuple(False for _ in PROCS), tuple(True for _ in PROCS))
 
-    actions = [(f"Acquire({p})", acquire(p)) for p in PROCS]
+    actions = [(f"Append({p})", append(p)) for p in PROCS]
+    actions += [(f"Acquire({p})", acquire(p)) for p in PROCS]
+    actions += [(f"Compact({p})", compact(p)) for p in PROCS]
+    actions += [(f"FinishCompact({p})", finish_compact(p)) for p in PROCS]
     actions += [(f"Die({p})", die(p)) for p in PROCS]
     actions += [(f"StaleReclaim({p})", stale_reclaim(p)) for p in PROCS]
     release = release_own if release_mode == "owner" else release_any
@@ -756,10 +819,11 @@ def lock_model(release_mode="owner"):
     def type_ok(state):
         return isinstance(state[0], bool) and \
             all(isinstance(v, bool) for v in state[1]) and \
-            all(isinstance(v, bool) for v in state[2])
+            all(isinstance(v, bool) for v in state[2]) and \
+            all(isinstance(v, bool) for v in state[3])
 
     def mutual_exclusion(state):
-        _, thinks_held, alive = state
+        _, thinks_held, _compacting, alive = state
         for i, p in enumerate(PROCS):
             for j, q in enumerate(PROCS):
                 if i == j:
@@ -768,12 +832,25 @@ def lock_model(release_mode="owner"):
                     return False
         return True
 
+    def at_most_one_compaction(state):
+        _, _thinks, compacting, _alive = state
+        return sum(1 for v in compacting if v) <= 1
+
+    def compaction_implies_held(state):
+        file_exists, thinks_held, compacting, _alive = state
+        for i, _p in enumerate(PROCS):
+            if compacting[i] and not (file_exists and thinks_held[i]):
+                return False
+        return True
+
     def file_has_owner(state):
         return (not state[0]) or any(state[1])
 
     invariants = {
         "TypeOK": type_ok,
         "MutualExclusion": mutual_exclusion,
+        "AtMostOneCompaction": at_most_one_compaction,
+        "CompactionImpliesHeld": compaction_implies_held,
         "FileHasOwner": file_has_owner,
     }
     return init, actions, invariants, None
@@ -864,6 +941,13 @@ def mode_model(autosave_off_removes_hook=False, stale_keys=False):
 
 ALL_READERS = ("read-event", "read-char", "read-key")
 
+def only(model, *names):
+    """Restrict a model to the invariants a buggy configuration claims to break."""
+    init, actions, invariants, liveness = model
+    kept = {name: fn for name, fn in invariants.items() if name in names}
+    return init, actions, kept, liveness
+
+
 CASES = [
     # (label, model, expected violation or None, expected distinct states)
     ("KeyfreqCapture (fixed)",
@@ -879,11 +963,16 @@ CASES = [
                    use_current_mode=True),
      "CountsAttributedCorrectly", None),
     ("KeyfreqStore (fixed)",
-     store_model(max_presses=3, rollup_fails=True, repair_enabled=True),
-     None, 20),
-    ("KeyfreqStore (bug: idle save never repairs)",
-     store_model(max_presses=3, rollup_fails=True, repair_enabled=False),
-     "DirtyIsRepaired", None),
+     store_model(max_presses=3, delete_mode="after-absorbed"),
+     None, 50),
+    ("KeyfreqStore (bug: aside deleted before it is absorbed)",
+     only(store_model(max_presses=3, delete_mode="before-absorbed"),
+          "DurableEqualsAccepted"),
+     "DurableEqualsAccepted", 15),
+    ("KeyfreqStore (bug: a named aside is replayed)",
+     only(store_model(max_presses=3, delete_mode="double-count"),
+          "ReaderNeverAhead"),
+     "ReaderNeverAhead", 14),
     ("KeyfreqCompact (fixed)",
      compact_model("assign"),
      None, 49),
@@ -892,9 +981,9 @@ CASES = [
      "NoAccumulation", None),
     ("KeyfreqLock (fixed)",
      lock_model("owner"),
-     None, 12),
+     None, 20),
     ("KeyfreqLock (bug: anyone may release)",
-     lock_model("any"),
+     only(lock_model("any"), "MutualExclusion"),
      "MutualExclusion", None),
     ("KeyfreqModes (fixed)",
      mode_model(),
