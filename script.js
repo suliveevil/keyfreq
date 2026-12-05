@@ -414,19 +414,8 @@
             ctx.fillStyle = muted ? mutedInk : (hot && t > 0.55 ? "#fff" : ink);
             drawKeyLabel(ctx, key, x, y, w, h, U);
 
-            /* the count is a second channel: the map stays readable when
-               the reader cannot tell red from white */
-            if (value > 0) {
-                ctx.save();
-                ctx.font = Math.max(8, Math.round(U * 0.22)) +
-                    "px -apple-system, Arial, sans-serif";
-                ctx.textAlign = "right";
-                ctx.textBaseline = "alphabetic";
-                ctx.fillStyle = muted ? mutedInk
-                    : (hot && t > 0.55 ? "rgba(255,255,255,.92)" : "#333");
-                ctx.fillText(compactNumber(value), x + w - 3, y + h - 4);
-                ctx.restore();
-            }
+            /* The count lives in the tooltip and the Top keys list, so the
+               cap itself stays clean and the map is not colour-only. */
 
             keyBoxes.push({
                 x: x, y: y, w: w, h: h,
@@ -821,12 +810,6 @@
     function displayKeyName(name) {
         if (/^[a-z]$/.test(name)) return name.toUpperCase();
         return KEY_LABEL[name] || name;
-    }
-
-    function compactNumber(n) {
-        if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
-        if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
-        return String(n);
     }
 
     function number(n) {

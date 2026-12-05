@@ -2151,10 +2151,10 @@ it shows."
   (insert "<ul class=\"top-keys\" id=\"top-keys\" "
           "aria-label=\"Most pressed keys\"></ul>\n")
   (insert "<p class=\"hint\">Hover a key for its press count, click it to "
-          "keep only that key and the commands that use it.  Keys with a "
-          "count also print the number, so the map does not rely on colour "
-          "alone.  Each command is counted once, on its first real binding, "
-          "resolved in that mode's own keymap.</p>\n")
+          "keep only that key and the commands that use it.  The Top keys "
+          "list above repeats the counts as text.  Each command is counted "
+          "once, on its first real binding, resolved in that mode's own "
+          "keymap.</p>\n")
   (insert "</section>\n"))
 
 (defun keyfreq-html (filename &optional confirm)

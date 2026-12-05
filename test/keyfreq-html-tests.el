@@ -572,6 +572,8 @@
       (should (string-match-p "id=\"command-filter\"" html))
       (should (string-match-p "aria-live=\"polite\"" html))
       (should (string-match-p ">Your browser does not support canvas.<" html))
+      (should-not (string-match-p "compactNumber" html))
+      (should-not (string-match-p "print the number" html))
       (should-not (string-match-p "skipbar" html))
       (delete-file out)
       (delete-file keyfile))
