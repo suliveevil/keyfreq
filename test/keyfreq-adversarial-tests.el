@@ -171,10 +171,11 @@ character report read by a caller lagged behind by a whole interval."
 ;;; ------------------------------------------------------------------
 
 (ert-deftest kadv-flush-failure-does-not-double-count ()
-  "A failing `key-description' used to leave the journal half-applied.
+  "An undescribable key is skipped instead of wedging every later flush.
 
-The next flush then added the entries that had already been written,
-so one press could be counted twice -- with no error the user ever saw."
+`key-description' used to signal in the middle of a flush.  The journal
+survived, so the next flush re-added the entries already written -- and
+the user only saw \"KEY must be an integer, cons, symbol, or string\"."
   (kadv-with-env
     (kadv-seed 'forward-char 102)
     (cl-letf (((symbol-function 'this-command-keys) (lambda () [102])))
@@ -183,20 +184,28 @@ so one press could be counted twice -- with no error the user ever saw."
     (cl-letf (((symbol-function 'this-command-keys) (lambda () [103])))
       (keyfreq-pre-command-hook))
     (should (= 0 (hash-table-count keyfreq-key-table)))
-    (let ((messages nil))
-      (cl-letf (((symbol-function 'key-description)
-                 (lambda (&rest _) (error "Invalid key sequence")))
-                ((symbol-function 'message)
-                 (lambda (format-string &rest args)
-                   (push (apply #'format format-string args) messages))))
-        (should-error (keyfreq--fast-flush)))
-      (should (= 0 (hash-table-count keyfreq-key-table)))
-      (should (= 2 (length keyfreq--fast-key-journal)))  ; both presses must still be waiting
-      (keyfreq--fast-flush)
-      (should (= 2 (hash-table-count keyfreq-key-table)))
-      (maphash (lambda (_key count)
-                 (should (= 1 count)))
-               keyfreq-key-table))))
+    (cl-letf (((symbol-function 'key-description)
+               (lambda (&rest _) (error "Invalid key sequence")))
+              ((symbol-function 'message)
+               (lambda (&rest _) nil)))
+      (keyfreq--fast-flush))
+    ;; The bad journal is consumed, not retried forever, and no key is
+    ;; invented for a sequence that cannot be described.
+    (should (null keyfreq--fast-key-journal))
+    (should (= 0 (hash-table-count keyfreq-key-table)))))
+
+(ert-deftest kadv-float-key-event-is-skipped ()
+  "A toolkit float event must not break saving or reporting."
+  (kadv-with-env
+    (kadv-seed 'ns-open-file 1.5)
+    (cl-letf (((symbol-function 'this-command-keys) (lambda () [1.5])))
+      (keyfreq-pre-command-hook))
+    (should (null (keyfreq--describe-keys 1.5)))
+    (should (null (keyfreq--describe-keys [1.5])))
+    (keyfreq--fast-flush)
+    (should (null keyfreq--fast-key-journal))
+    (should (= 0 (hash-table-count keyfreq-key-table)))))
+
 
 ;;; ------------------------------------------------------------------
 ;;; 4. A float count in the file must not delete the command
@@ -425,3 +434,24 @@ only lose the new counts, never truncate the old ones."
       (let ((table (make-hash-table :test 'equal)))
         (keyfreq-table-load table)
         (should (zerop (kadv-table-total table)))))))
+
+(ert-deftest kadv-sort-file-materialises-a-log-only-save ()
+  "Sorting must not claim the table is missing before the first compaction."
+  (kadv-with-env
+    (kadv-press 'forward-char nil 0)
+    (should (keyfreq-table-save keyfreq-table t))
+    (should-not (file-exists-p keyfreq-file))
+    (should (file-exists-p (keyfreq--log-path)))
+    (keyfreq-sort-file)
+    (should (file-exists-p keyfreq-file))
+    (should (= 1 (hash-table-count (keyfreq--read-file-entries keyfreq-file))))))
+
+(ert-deftest kadv-diagnose-does-not-call-a-log-only-table-missing ()
+  "The snapshot is absent until compaction; say so instead of MISSING."
+  (kadv-with-env
+    (kadv-press 'forward-char nil 0)
+    (should (keyfreq-table-save keyfreq-table t))
+    (should-not (file-exists-p keyfreq-file))
+    (let ((text (keyfreq-diagnose)))
+      (should (string-match-p "not compacted yet" text))
+      (should-not (string-match-p "MISSING" text)))))

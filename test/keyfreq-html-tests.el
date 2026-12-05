@@ -602,3 +602,14 @@
                (buffer-string))))
     (should (string-match-p "h2[ \t\n]*{[^}]*color:[ \t]*#e8e8ea" css))
     (should (string-match-p "tbody td:nth-child(4)[^}]*color:[ \t]*#d6d6dc" css))))
+
+(ert-deftest keyfreq-html-bare-event-binding-is-described ()
+  "A single-event binding can arrive as a bare symbol, not a vector."
+  (should (equal "<down>" (keyfreq--describe-keys 'down)))
+  (should-not (keyfreq--pseudo-binding-p 'down))
+  (cl-letf (((symbol-function 'where-is-internal)
+             (lambda (&rest _) '(down))))
+    (should (equal "&lt;down&gt;" (keyfreq--where-is-string 'next-line nil))))
+  (cl-letf (((symbol-function 'where-is-internal)
+             (lambda (&rest _) '(menu-bar))))
+    (should (equal "" (keyfreq--where-is-string 'next-line nil)))))

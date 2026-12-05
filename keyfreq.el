@@ -560,6 +560,21 @@ loop may reuse the vector it returns."
       (keyfreq--fast-account mode command invocations
                              (* chars invocations) key))))
 
+(defun keyfreq--describe-keys (keys)
+  "Return a printable description of KEYS, or nil when it has no name.
+
+`key-description' signals on events it does not understand (a float event
+from a toolkit, for example).  The recorder must not let such an event
+take the whole flush down, so callers skip the key instead of the key
+press or the command count."
+  (let* ((sequence (cond ((vectorp keys) keys)
+                         ((stringp keys) keys)
+                         (t (vector keys))))
+         (description (ignore-errors (key-description sequence))))
+    (and description
+         (not (string-empty-p description))
+         description)))
+
 (defun keyfreq--fast-flush ()
   "Materialise the dense rows and the key journal into the public tables.
 Idempotent: both stores are empty afterwards, so a second call adds
@@ -578,11 +593,10 @@ the other half in the journal, where the next flush would add it twice."
                  (command (nth 1 entry))
                  (keys (nth 2 entry))
                  (invocations (nth 3 entry))
-                 (description (if (integerp keys)
-                                  (key-description (vector keys))
-                                (key-description keys))))
-            (push (cons (list mode command description) invocations)
-                  described)))
+                 (description (keyfreq--describe-keys keys)))
+            (when description
+              (push (cons (list mode command description) invocations)
+                    described))))
         ;; Nothing is committed before every description exists, and the
         ;; journal is only dropped once it does: an error here leaves the
         ;; presses waiting for the next flush, never counted twice.
@@ -686,9 +700,8 @@ so that the keys of `y-or-n-p' and `query-replace' are not lost."
              (or (integerp value)
                  (and (vectorp value) (> (length value) 0))
                  (and (consp value) (integerp (car value)))))
-    (let ((keys (ignore-errors
-                  (key-description (if (vectorp value) value (vector value))))))
-      (when (and (stringp keys) (not (string-empty-p keys)))
+    (let ((keys (keyfreq--describe-keys value)))
+      (when keys
         (keyfreq--count-command major-mode keyfreq-prompt-command)
         (keyfreq--add-key major-mode keyfreq-prompt-command keys))))
   value)
@@ -966,9 +979,11 @@ bindings pass its keymap, e.g.
 Since Emacs 30 `where-is-internal' takes (DEFINITION KEYMAP FIRSTONLY
 NOINDIRECT); a non-nil KEYMAP means `search this keymap and the global
 keymap'."
-  (mapconcat 'key-description
-             (where-is-internal command (or keymaps (list global-map)))
-             ", "))
+  (let ((texts nil))
+    (dolist (sequence (where-is-internal command (or keymaps (list global-map))))
+      (let ((text (keyfreq--describe-keys sequence)))
+        (when text (push text texts))))
+    (mapconcat #'identity (nreverse texts) ", ")))
 
 (defun keyfreq--mode-keymap (mode)
   "Return MODE's own keymap when it follows the `<mode>-map' convention.
@@ -1894,10 +1909,14 @@ Inlining turns the report into a single self-contained file."
 
 (defun keyfreq--pseudo-binding-p (sequence)
   "Return non-nil when SEQUENCE is a menu-bar/tool-bar style binding.
-Those are not keystrokes, and they add noise to the Shortcut column."
-  (string-match-p
-   "\\`<\\(menu-bar\\|tool-bar\\|tab-bar\\|mode-line\\|vertical-line\\|right-divider\\|bottom-divider\\|vertical-scroll-bar\\|horizontal-scroll-bar\\)>"
-   (key-description sequence)))
+Those are not keystrokes, and they add noise to the Shortcut column.
+A single-event binding may arrive as a bare symbol (not a vector), so
+describe it first instead of handing it to `key-description' raw."
+  (let ((text (keyfreq--describe-keys sequence)))
+    (and text
+         (string-match-p
+          "\\`<\\(menu-bar\\|tool-bar\\|tab-bar\\|mode-line\\|vertical-line\\|right-divider\\|bottom-divider\\|vertical-scroll-bar\\|horizontal-scroll-bar\\)>"
+          text))))
 
 (defun keyfreq--html-merge-recorded (recorded)
   "Merge RECORDED, keyed by (MODE COMMAND), into COMMAND -> alist."
@@ -1958,16 +1977,16 @@ are left out; the result is always valid UTF-8 text."
       ;; belongs in the Shortcut column, not in place of the command name.
       "(unbound key)"
     (keyfreq--html-escape
-     (mapconcat (lambda (sequence)
-                  (keyfreq--html-printable (key-description sequence)))
-                (cl-remove-if
-                 (lambda (sequence)
-                   (or (keyfreq--pseudo-binding-p sequence)
-                       ;; a "80..255"-style range is a character class,
-                       ;; not something one presses
-                       (string-match-p "\\.\\." (key-description sequence))))
-                 (where-is-internal command (or keymaps (list global-map))))
-                ", "))))
+     (let ((texts nil))
+       (dolist (sequence (where-is-internal command (or keymaps (list global-map))))
+         (let ((text (keyfreq--describe-keys sequence)))
+           (when (and text
+                      (not (keyfreq--pseudo-binding-p sequence))
+                      ;; a "80..255"-style range is a character class,
+                      ;; not something one presses
+                      (not (string-match-p "\\.\\." text)))
+             (push (keyfreq--html-printable text) texts))))
+       (mapconcat #'identity (nreverse texts) ", ")))))
 
 (defun keyfreq--html-shortcut-index (table modes recorded)
   "Resolve every mode/command pair in TABLE to its keystrokes.
@@ -2901,6 +2920,7 @@ returns is easier to grep than a buffer."
   (let* ((file (expand-file-name keyfreq-file))
          (owner (keyfreq-file-owner))
          (size (keyfreq--file-size file))
+         (log-count (or (keyfreq--log-line-count) 0))
          (lock-text
           (cond
            ((not (file-exists-p keyfreq-file-lock)) "absent")
@@ -2914,12 +2934,14 @@ returns is easier to grep than a buffer."
           (list
            (format "keyfreq: state at %s" (format-time-string "%F %T"))
            (format "  file       %s (%s bytes, %d rows)"
-                   (if (file-exists-p file) file "MISSING")
+                   (cond ((file-exists-p file) file)
+                         ((> log-count 0) "not compacted yet, counters live in the log")
+                         (t "MISSING"))
                    (or size 0)
                    (hash-table-count keyfreq-table))
            (format "  lock       %s (%s)" keyfreq-file-lock lock-text)
            (format "  log        %d record(s) not folded into the snapshot"
-                   (keyfreq--log-line-count))
+                   log-count)
            (format "  dense      %d dirty mode(s), %d journal entr%s not on disk"
                    keyfreq--fast-dirty-count
                    (length keyfreq--fast-key-journal)
@@ -3341,7 +3363,15 @@ in-place updates produce minimal, line-aligned diffs."
   (let* ((file (expand-file-name (or filename keyfreq-file)))
          (entries nil))
     (unless (file-exists-p file)
-      (user-error "No such file: %s" file))
+      (if (and (null filename)
+               (file-exists-p (keyfreq--log-path)))
+          ;; The append-only log can hold every counter before the first
+          ;; compaction.  Materialise the snapshot here instead of telling
+          ;; the user that the table they just saved does not exist.
+          (let ((table (make-hash-table :test 'equal)))
+            (keyfreq-table-load table)
+            (keyfreq--write-table table file))
+        (user-error "No such file: %s" file)))
     (with-temp-buffer
       (let ((coding-system-for-read (or keyfreq-coding-system 'undecided)))
         (insert-file-contents file))
