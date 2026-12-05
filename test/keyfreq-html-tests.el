@@ -574,6 +574,9 @@
       (should (string-match-p ">Your browser does not support canvas.<" html))
       (should-not (string-match-p "compactNumber" html))
       (should (string-match-p "Math.round(pair\\[1\\] \\* scale)" html))
+      (should (string-match-p "focusValue.toLocaleString()" html))
+      (should (string-match-p
+               (regexp-quote "\"max \" + max.toLocaleString()") html))
       (should-not (string-match-p "print the number" html))
       (should-not (string-match-p "skipbar" html))
       (delete-file out)

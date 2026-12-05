@@ -316,7 +316,7 @@
         ctx.textBaseline = "alphabetic";
     }
 
-    function draw(canvas, bag, scaleMode, focus, related) {
+    function draw(canvas, bag, scaleMode, focus, focusNames, related) {
         var dpr = window.devicePixelRatio || 1;
         var maxX = 0, maxY = 0;
         LAYOUT.forEach(function (k) {
@@ -325,6 +325,12 @@
         });
 
         var max = 0, total = 0, topName = null, topValue = 0;
+        var focusValue = 0;
+        if (focus && focusNames) {
+            focusNames.forEach(function (name) {
+                focusValue += bag[name] || 0;
+            });
+        }
         Object.keys(bag).forEach(function (name) {
             max = Math.max(max, bag[name]);
             total += bag[name];
@@ -437,7 +443,21 @@
 
         var barW = U * 0.55;
         var barTop = U * 0.7;
-        var barH = maxY * U - U * 1.4;
+        var barBottom = maxY * U - U * 0.7;
+        var barH = Math.max(U * 1.2, barBottom - barTop);
+        var labelSize = Math.max(10, Math.round(U * 0.32));
+        var legendTextX = legendX + barW + 8;
+        var focusTop = U * 0.55;
+
+        if (focus) {
+            /* A clicked cap turns the legend into its own readout: the
+               big number is that key, not the map-wide max.  Reserve the
+               top of the column for it and shorten the ramp below. */
+            barTop = Math.max(barTop,
+                              focusTop + labelSize * 3 + labelSize * 1.3 + 16);
+            barH = Math.max(U * 1.2, barBottom - barTop);
+        }
+
         for (var i = 0; i < 120; i++) {
             var rgb2 = heatRGB(1 - i / 120);
             ctx.fillStyle = "rgb(" + rgb2[0] + "," + rgb2[1] + "," + rgb2[2] + ")";
@@ -447,16 +467,40 @@
         ctx.lineWidth = 1;
         ctx.strokeRect(legendX + 0.5, barTop + 0.5, barW - 1, barH - 1);
 
-        var labelSize = Math.round(U * 0.32);
-        ctx.font = labelSize + "px -apple-system, Arial, sans-serif";
-        ctx.fillStyle = ink;
-        ctx.fillText(max.toLocaleString(), legendX + barW + 8, barTop);
-        ctx.fillStyle = muted;
-        ctx.fillText("0", legendX + barW + 8, barTop + barH);
-        ctx.fillText(total.toLocaleString(), legendX + barW + 8,
-                     barTop + labelSize + 10);
-        ctx.fillText("presses", legendX + barW + 8,
-                     barTop + labelSize * 2 + 12);
+        if (focus) {
+            ctx.font = "600 " + Math.round(labelSize * 1.15) +
+                "px -apple-system, Arial, sans-serif";
+            ctx.fillStyle = ink;
+            ctx.fillText(focusValue.toLocaleString(), legendTextX,
+                         focusTop + labelSize);
+            ctx.font = Math.round(labelSize * 0.85) +
+                "px -apple-system, Arial, sans-serif";
+            ctx.fillStyle = muted;
+            ctx.fillText((focusNames || [focus]).join(" / "), legendTextX,
+                         focusTop + labelSize * 2.1);
+            ctx.fillText("presses", legendTextX,
+                         focusTop + labelSize * 3);
+        }
+
+        /* the ramp keeps the map-wide scale; when one key is focused its
+           endpoints are secondary so the key readout stays dominant */
+        var rampSize = Math.round(labelSize * 0.8);
+        ctx.font = rampSize + "px -apple-system, Arial, sans-serif";
+        if (focus) {
+            ctx.fillStyle = muted;
+            ctx.fillText("max " + max.toLocaleString(), legendTextX, barTop);
+            ctx.fillText("0", legendTextX, barTop + barH);
+        } else {
+            ctx.font = labelSize + "px -apple-system, Arial, sans-serif";
+            ctx.fillStyle = ink;
+            ctx.fillText(max.toLocaleString(), legendTextX, barTop);
+            ctx.fillStyle = muted;
+            ctx.fillText("0", legendTextX, barTop + barH);
+            ctx.fillText(total.toLocaleString(), legendTextX,
+                         barTop + labelSize + 10);
+            ctx.fillText("presses", legendTextX,
+                         barTop + labelSize * 2 + 12);
+        }
 
         return { max: max, total: total };
     }
@@ -1143,7 +1187,7 @@
 
             var bag = bagFor(mode, period);
             var stats = draw(canvas, bag, scaleSelect ? scaleSelect.value : "sqrt",
-                             focusKey, focusRelated);
+                             focusKey, focusNames, focusRelated);
 
             var selection = mode === "all" ? unionOf(data) : (data[mode] || {});
             var grand = 0;
