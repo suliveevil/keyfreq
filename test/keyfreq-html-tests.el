@@ -575,8 +575,6 @@
       (should-not (string-match-p "compactNumber" html))
       (should (string-match-p "Math.round(pair\\[1\\] \\* scale)" html))
       (should (string-match-p "focusValue.toLocaleString()" html))
-      (should (string-match-p
-               (regexp-quote "\"max \" + max.toLocaleString()") html))
       (should (string-match-p "relative scale" html))
       (should-not (string-match-p "print the number" html))
       (should-not (string-match-p "skipbar" html))

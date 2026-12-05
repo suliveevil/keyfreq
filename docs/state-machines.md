@@ -20,7 +20,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## A. 按键采集
 
-代码锚点：`keyfreq-pre-command-hook`（400）、`keyfreq--record-keys`（444）、`keyfreq--record-prompt`（355）、`keyfreq--prompt-functions`（372）。
+代码锚点：`keyfreq-pre-command-hook`（737）、`keyfreq--record-keys`（782）、`keyfreq--record-prompt`（693）、`keyfreq--prompt-functions`（709）。
 
 状态：
 
@@ -51,7 +51,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## B. 保存事务：日志 + 快照
 
-代码锚点：`keyfreq-table-save`（3196）、`keyfreq--log-append`（2580）、`keyfreq--log-replay-into`（2760）、`keyfreq--log-compact`（2799）、`keyfreq--log-compact-1`（2740）、`keyfreq--log-fold`（2671）、`keyfreq--archive-logged-deltas`（3258）、`keyfreq--log-maintenance`（3220）。
+代码锚点：`keyfreq-table-save`（3298）、`keyfreq--log-append`（2620）、`keyfreq--log-replay-into`（2711）、`keyfreq--log-compact`（2877）、`keyfreq--log-compact-1`（2821）、`keyfreq--log-fold`（2775）、`keyfreq--archive-logged-deltas`（3267）、`keyfreq--log-maintenance`（3243）、`keyfreq--log-record`（2589）、`keyfreq--key-file`（770）、`keyfreq--key-daily-file`（1310）。
 
 状态：
 
@@ -84,6 +84,50 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 - **崩溃只丢最后 2 秒**：日志落盘即返回 t，快照落后是常态而非故障。
 - **归档失败不影响返回值**：日志已经是权威副本，视图落后由 `--archive-pending` 下次补齐。
 
+### 为什么 `.log` 与 `.keys` 是两个文件
+
+这两个名字不是“同一条记录被拆成了两个文件”。`.log` 装的是保存时产生的东西，`.keys` 装的是计数器本身表达不了的东西。
+
+计数器的键是 `(MODE . COMMAND)`。这个二元组说不出两个绑定里到底按的是哪一个；手打的每个字符又都表现为同一条命令 `self-insert-command`，也说不出打的是哪个字符。`this-command-keys` 在按键发生的那一刻能答出来，代价是多一个字段、键空间大得多：每个（模式，命令，按键）一条，而不是每个（模式，命令）一条。把它塞进计数器文件，既破坏旧版本仍要读的 sexp 形状，又让 All time 视图每次都要解析的那个文件膨胀。
+
+所以形状分开，角色也分开：
+
+| 文件 | 条目 | 写入时机 | 角色 |
+|------|------|----------|------|
+| `<keyfreq-file>.log` | `(MODE . COMMAND)`、`(MODE COMMAND KEYS)` | 每次保存，追加 | 日志：权威增量，计数与按键合在同一行 JSON 里 |
+| `<keyfreq-file>` | `(MODE . COMMAND)` | 压缩 | 快照：全时段计数总量 |
+| `<keyfreq-file>.keys` | `(MODE COMMAND KEYS)` | 压缩 | 全时段按键总量 |
+| `<keyfreq-file>.chars` | `(MODE . COMMAND)` | 压缩 | 每条命令实际插入的字符数 |
+
+一次保存只碰日志：一行 JSON，`O_APPEND`，不取锁。三个视图在日志被压缩时重建，各自只含“已折进来”的部分——此后按下的键留在内存表和日志里。
+
+同一行同时带计数增量与按键增量（`"d"` 与 `"k"`），这两半因此不可能互相矛盾。这恰恰是旧的“三个平级文件”方案保证不了的：三个平级文件必须一起落盘，而 Emacs 做不到三个文件的原子提交。现在它们是派生视图，`.keys` 写失败或被删掉，都只是“需要重建的视图”，不是历史里的一个洞。
+
+```mermaid
+sequenceDiagram
+    participant Loop as 命令循环
+    participant Mem as 内存表
+    participant Save as keyfreq-table-save
+    participant Log as keyfreq-file.log
+    participant Snap as keyfreq-file + .keys + .chars
+    participant Day as keyfreq-days/日期.log + .keys
+    Loop->>Mem: (模式 . 命令)，以及 (模式 命令 按键)
+    Note over Save: 定时器、kill-emacs，或 M-x keyfreq-save-now
+    Save->>Mem: 刷出快速计数，取三份增量
+    Save->>Log: 追加一行 JSON {"d":[...],"k":[...]}
+    Save->>Day: 把同一份增量并进当天
+    Note over Save: 追加失败：增量留在内存，保存返回 nil
+    opt 日志行数超过 keyfreq-log-compact-records
+        Save->>Log: 改名为 .compacting-时间戳
+        Save->>Snap: 写快照，头部点名该 aside
+        Save->>Log: 只折入新增尾部，删除 aside
+    end
+```
+
+日目录把这套分工下沉到“天”：`2026-10-18.log` 旁边就是 `2026-10-18.keys`，所以 `Last 7 days` 画的是那几天真的按过的键，而不是把全时段比例缩小。看目录时有两个现象值得知道：刚压缩完 `.log` 可能短暂不存在——下一次追加会重建它——而 `.keys` 视图一直都在；`keyfreq-record-keys` 为 `nil` 时按键一侧为空，计数器不受影响。
+
+英文版见 `README.md` 的 “Why `.log` and `.keys` are two files” 一节。
+
 ## C. 压缩锁
 
 代码锚点：`keyfreq-file-owner`、`keyfreq-file-claim-lock`、`keyfreq--with-file-lock`、`keyfreq--log-compact`。
@@ -112,7 +156,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## D. 模式生命周期
 
-代码锚点：`keyfreq-mode`（136）、`keyfreq-autosave-mode`（2690）、`keyfreq-autosave--do`（2717）、`keyfreq-mustsave--do`（2722）。
+代码锚点：`keyfreq-mode`（150）、`keyfreq-autosave-mode`（3543）、`keyfreq-autosave--do`（3570）、`keyfreq-mustsave--do`（3575）。
 
 状态：`keyfreq-mode` 开关、`keyfreq-autosave-mode` 开关、`pre-command-hook` 是否安装、`kill-emacs-hook` 是否安装、autosave timer、prompt advice 列表。
 
@@ -132,7 +176,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## E. 归档分层与压缩
 
-代码锚点：`keyfreq--compact-move`（1284）、`keyfreq--compact-commit`（1202）、`keyfreq--compact-finish`（1255）、`keyfreq--compact-locked`（1325）。
+代码锚点：`keyfreq--compact-move`（1570）、`keyfreq--compact-commit`（1488）、`keyfreq--compact-finish`（1541）、`keyfreq--compact-locked`（1611）。
 
 状态：日归档、月归档、年归档、`.compact` 暂存区（按 tier 分子目录）、`<period>.old.<ext>`、暂存区内的日/月文件。
 
@@ -159,7 +203,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## F. 报告周期
 
-代码锚点：`keyfreq--report-snapshots`（1508）、`keyfreq--rebuild-rollup-locked`（1446）、`keyfreq--recent-archives`（约 1080）。
+代码锚点：`keyfreq--report-snapshots`（1794）、`keyfreq--rebuild-rollup-locked`（1732）、`keyfreq--recent-archives`（1365）。
 
 状态：只读快照，不改变持久层。报告周期决定读哪些层：
 
@@ -176,7 +220,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## G. 前端交互
 
-代码锚点：`script.js` 的 `boot`（927）、`render`（1021）、`refreshModeStats`（776）、`periodModeCounts`（737）、`buildPeriodKeys`（605）。
+代码锚点：`script.js` 的 `boot`（1038）、`render`（1141）、`refreshModeStats`（870）、`periodModeCounts`（824）、`buildPeriodKeys`（681）。
 
 状态：当前周期（`now` / `today` / 7 天 / 30 天 / 年）、模式筛选（`all` 或具体 mode）、表格排序键（`table.dataset.sortKey`）、周期按键缓存 `periodKeyCache`。
 
@@ -256,9 +300,12 @@ TLA+ 模型和 ERT 测试是两层证据：模型在有限状态空间里穷举�
 ## 怎么验证
 
 ```sh
-./verify/run-checks.sh                  # ERT 六套 + 纯 Python 模型检验，不需要 Java
+./verify/run-checks.sh                  # ERT 六套 + 锚点核对 + 纯 Python 模型检验，不需要 Java
 python3 verify/py/modelcheck.py --trace # 只跑模型，打印反例路径
+python3 verify/py/check_anchors.py      # 只核对本文与 verify/README 的“函数（行号）”
 TLA_JAR=/path/to/tla2tools.jar ./verify/run-tlc.sh   # 有 Java 时用 TLC 复核
 ```
+
+`check_anchors.py` 把每个锚点的数字对回工作树中的定义行；加上 `--fix` 可就地改写陈旧的数字，名字本身对不上时只报告、不猜。
 
 TLA+ 的官方检验器都跑在 JVM 上，所以另写了一个零依赖的 Python 显式状态检验器来移植同一套模型；它用“fixed 配置的可达状态数必须与 TLC 完全一致”作为移植不走样的硬断言。细节见 `verify/README.md`。
