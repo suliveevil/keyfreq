@@ -487,8 +487,11 @@
         var rampSize = Math.round(labelSize * 0.8);
         ctx.font = rampSize + "px -apple-system, Arial, sans-serif";
         if (focus) {
+            /* The ramp is only a relative colour scale here.  Printing the
+               map-wide maximum under the focused key read like that key's
+               own count, so keep the ramp unnumbered. */
             ctx.fillStyle = muted;
-            ctx.fillText("max " + max.toLocaleString(), legendTextX, barTop);
+            ctx.fillText("relative scale", legendTextX, barTop);
             ctx.fillText("0", legendTextX, barTop + barH);
         } else {
             ctx.font = labelSize + "px -apple-system, Arial, sans-serif";
