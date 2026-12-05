@@ -548,7 +548,11 @@
                     keys.forEach(function (key) {
                         if (seen[key] || !mapsToKey(key)) return;
                         seen[key] = true;
-                        bag[key] = (bag[key] || 0) + pair[1] * scale;
+                        /* Period views scale all-time key shares to the
+                           period's command count.  Round each allocation:
+                           a press count is an integer, and fractions made
+                           the legend read "72,543.539 presses". */
+                        bag[key] = (bag[key] || 0) + Math.round(pair[1] * scale);
                     });
                 });
                 continue;
