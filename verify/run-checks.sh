@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Everything that does not need Java: the five ERT suites and the
-# pure-Python model checker.  TLC is run as well when a tla2tools.jar is
-# available, but its absence is not a failure.
+# Everything that does not need Java: the ERT suites, the documentation
+# anchors and the pure-Python model checker.  TLC is run as well when a
+# tla2tools.jar is available, but its absence is not a failure.
 #
 #   ./verify/run-checks.sh
 
@@ -21,6 +21,10 @@ for suite in test/keyfreq-tests.el test/keyfreq-html-tests.el test/keyfreq-ert-t
         status=1
     fi
 done
+
+echo
+echo "== documentation anchors =="
+python3 verify/py/check_anchors.py || status=1
 
 echo
 echo "== TLA+ models (pure Python, no JVM) =="

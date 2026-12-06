@@ -11,10 +11,11 @@
 
 ```
 verify/
-├── run-checks.sh           # 不需要 Java：ERT 六套 + 纯 Python 模型；有 jar 时顺带跑 TLC
+├── run-checks.sh           # 不需要 Java：ERT 六套 + 锚点核对 + 纯 Python 模型；有 jar 时顺带跑 TLC
 ├── run-tlc.sh              # 只跑 TLC（需要 Java）
 ├── py/
-│   └── modelcheck.py       # 纯 Python 显式状态模型检验器，零依赖
+│   ├── modelcheck.py       # 纯 Python 显式状态模型检验器，零依赖
+│   └── check_anchors.py    # 文档锚点：把 `函数`（行号）对回工作树
 └── tla/
     ├── KeyfreqCapture.tla  # 按键采集：每命令一次、归属正确、prompt 一次
     ├── KeyfreqStore.tla    # 日志 + 快照：持久等价、aside 只吸收一次
@@ -55,6 +56,17 @@ python3 verify/py/modelcheck.py --trace   # 打印反例路径
 | 依赖 | Java + `tla2tools.jar` | 仅 Python 3.8+ |
 
 如果模型规模要长大（比如把 mode、命令、按键常量放大一个量级），仍然应该用 TLC；Python 版是“随手可跑”的第二实现，不是它的替代品。
+
+## 文档锚点
+
+`docs/state-machines.md` 把代码入口写成 `函数`（行号）。行号在写下的当天是对的，此后每在它上面插一行就会悄悄错位，读者照着它翻过去只会落进另一个函数中间。`verify/py/check_anchors.py` 把每个数字对回工作树：
+
+```sh
+python3 verify/py/check_anchors.py         # 报告；退出码 1 表示有陈旧锚点
+python3 verify/py/check_anchors.py --fix   # 就地改写数字
+```
+
+它认两类定义：`keyfreq.el` 的 `(defun ...`（以及 `define-minor-mode`、`defmacro`、`defsubst`、`cl-defun`、`cl-defmacro`），和 `script.js` 的 `function NAME(...`。核对本文件和 `docs/state-machines.md` 两份文档；只有 `代码锚点：` 行上的裸符号会被要求存在，所以改名或删掉的函数同样会被抓住。`--fix` 只改数字，不替不存在的名字编一个位置。
 
 ## 运行 TLC
 
@@ -242,7 +254,7 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 
 | 模型 | 代码入口 |
 |------|----------|
-| `KeyfreqCapture` | `keyfreq-pre-command-hook` (400)、`keyfreq--record-keys` (444)、`keyfreq--record-prompt` (355) |
+| `KeyfreqCapture` | `keyfreq-pre-command-hook` (750)、`keyfreq--record-keys` (795)、`keyfreq--record-prompt` (706) |
 | `KeyfreqStore` | `keyfreq-table-save`、`keyfreq--log-append`、`keyfreq--log-compact-1`、`keyfreq--log-fold` |
-| `KeyfreqCompact` | `keyfreq--compact-move` (1284)、`keyfreq--compact-commit` (1202)、`keyfreq--compact-finish` (1255) |
+| `KeyfreqCompact` | `keyfreq--compact-move` (1587)、`keyfreq--compact-commit` (1505)、`keyfreq--compact-finish` (1558) |
 | `KeyfreqLock` | `keyfreq-file-claim-lock`、`keyfreq-file-is-unlocked`、`keyfreq--with-file-lock`、`keyfreq--log-compact` |

@@ -120,6 +120,14 @@ tbody td:nth-child(4):empty::after {
     color: #bbb;
 }
 
+/* The typed-character table holds one glyph per row, so the third column
+   is a character, not a command name: it needs a larger face to be read
+   at a glance, especially for CJK. */
+.char-table tbody td:nth-child(3) {
+    font-size: 18px;
+    line-height: 1.2;
+}
+
 /* A table whose shortcut cells are all empty hides the column instead of
    spending a third of the width on dashes.  `table-layout: auto` lets the
    remaining three columns use the freed space. */
@@ -221,6 +229,7 @@ canvas[hidden] {
 
 @media print {
     .controls,
+    .exclude-panel,
     .filter-status {
         display: none;
     }
@@ -419,6 +428,133 @@ canvas[hidden] {
     }
 }
 
+/* ---------- exclusion checklist ---------- */
+
+.exclude-panel {
+    margin: 10px 0 0 0;
+    padding: 8px 12px;
+    border: 1px solid #e2e2e6;
+    border-radius: 8px;
+    background: #fafafb;
+    color: #555;
+    font-size: 13px;
+}
+
+.exclude-panel summary {
+    color: #333;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.exclude-summary {
+    margin-left: 8px;
+    color: #5f5f66;
+    font-weight: 400;
+    font-variant-numeric: tabular-nums;
+}
+
+.exclude-tools {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0 8px 0;
+}
+
+.exclude-tools input[type="search"] {
+    width: 200px;
+    max-width: 240px;
+    padding: 5px 8px;
+    border: 1px solid #cfcfd4;
+    border-radius: 6px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+}
+
+.exclude-tools button {
+    padding: 5px 10px;
+    border: 1px solid #cfcfd4;
+    border-radius: 6px;
+    background: #fff;
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.exclude-tools button:hover {
+    border-color: #cb0000;
+    color: #cb0000;
+}
+
+/* a grid keeps a few thousand checkboxes readable without a metre of
+   scrolling, and the height cap keeps the card compact */
+.exclude-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    gap: 2px 14px;
+    max-height: 220px;
+    overflow: auto;
+}
+
+.exclude-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    border-radius: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+}
+
+.exclude-item:hover {
+    background: #f0f0f3;
+}
+
+.exclude-name {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.exclude-n {
+    color: #8a8a90;
+    font-variant-numeric: tabular-nums;
+}
+
+.exclude-item[hidden] {
+    display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+    .exclude-panel {
+        border-color: #34343a;
+        background: #1a1a1d;
+        color: #b9b9bf;
+    }
+
+    .exclude-panel summary {
+        color: #e8e8ea;
+    }
+
+    .exclude-summary,
+    .exclude-n {
+        color: #b4b4ba;
+    }
+
+    .exclude-tools input[type="search"],
+    .exclude-tools button {
+        border-color: #44444b;
+        background: #26262a;
+        color: #e8e8ea;
+    }
+
+    .exclude-item:hover {
+        background: #2a2a2f;
+    }
+}
+
 /* ---------- sortable columns ---------- */
 
 th button.sort {
@@ -505,5 +641,103 @@ tbody tr[hidden] {
     .top-keys li {
         background: #232326;
         border-color: #34343a;
+    }
+}
+
+/* ---------- unbound graph ---------- */
+
+.graph-wrap {
+    position: relative;
+    margin: 12px 0 6px 0;
+    border: 1px solid #e5e5ea;
+    border-radius: 12px;
+    background: #fbfbfd;
+    overflow: hidden;
+}
+
+.graph-canvas {
+    display: block;
+    width: 100%;
+    height: 560px;
+    cursor: grab;
+    touch-action: none;
+}
+
+.graph-canvas:active {
+    cursor: grabbing;
+}
+
+.graph-tip {
+    position: absolute;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: rgba(29, 29, 31, .92);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translate(-50%, -130%);
+}
+
+.graph-tip code {
+    font-family: inherit;
+    opacity: .75;
+}
+
+.graph-legend {
+    display: flex;
+    gap: 16px;
+    margin: 0 0 12px 0;
+    color: #666;
+    font-size: 12px;
+}
+
+.graph-legend[hidden] {
+    display: none;
+}
+
+.graph-legend span::before {
+    content: "";
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    border-radius: 50%;
+    vertical-align: 1px;
+}
+
+.legend-mode::before {
+    background: #1f2937;
+}
+
+.legend-char::before {
+    background: #d97706;
+}
+
+.legend-command::before {
+    background: #64748b;
+}
+
+@media (prefers-color-scheme: dark) {
+    .graph-wrap {
+        border-color: #2c2c31;
+        background: #17171a;
+    }
+
+    .graph-legend {
+        color: #a1a1aa;
+    }
+
+    .legend-mode::before {
+        background: #e5e7eb;
+    }
+
+    .legend-char::before {
+        background: #f59e0b;
+    }
+
+    .legend-command::before {
+        background: #94a3b8;
     }
 }

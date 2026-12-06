@@ -512,6 +512,41 @@
 
     var catalog = Object.create(null);   /* mode -> {command: shortcut text} */
     var counts = Object.create(null);    /* mode -> {command: count} */
+
+    /* ---------- exclusions ----------
+       Commands the reader ticked off in the report's Exclude panel.  They
+       are dropped before any count reaches the heat map, the table or the
+       counters above, so every view on the page agrees with the checklist.
+       Nothing is written back to Emacs: it is a filter for this page only. */
+
+    var excluded = Object.create(null);
+    var excludedCount = 0;
+    var excludeGeneration = 0;
+    var visibleCache = { gen: -1, data: null };
+
+    function isExcluded(command) {
+        return excluded[command] === true;
+    }
+
+    /* `counts' without the ticked commands, rebuilt once per change. */
+    function visibleCounts() {
+        if (visibleCache.gen === excludeGeneration) return visibleCache.data;
+        var out = Object.create(null);
+        Object.keys(counts).forEach(function (mode) {
+            var bag = counts[mode];
+            if (!excludedCount) {
+                out[mode] = bag;
+                return;
+            }
+            var kept = Object.create(null);
+            Object.keys(bag).forEach(function (command) {
+                if (!isExcluded(command)) kept[command] = bag[command];
+            });
+            out[mode] = kept;
+        });
+        visibleCache = { gen: excludeGeneration, data: out };
+        return out;
+    }
     var history = null;
 
     function readTables() {
@@ -541,6 +576,52 @@
             catalog[id] = texts;
         });
         return all;
+    }
+
+    /* ---------- the exclusion checklist ----------
+       Built from the tables the report already carries, newest totals
+       first, so the file does not repeat the command list a second time.
+       The labels keep the all-time totals: they are the numbers the table
+       showed before anything was ticked. */
+
+    function commandTotals() {
+        var totals = Object.create(null);
+        Object.keys(counts).forEach(function (mode) {
+            if (mode === "all") return;   /* the union repeats every mode */
+            var bag = counts[mode];
+            Object.keys(bag).forEach(function (command) {
+                totals[command] = (totals[command] || 0) + bag[command];
+            });
+        });
+        return totals;
+    }
+
+    function buildExcludeList(container) {
+        var totals = commandTotals();
+        var commands = Object.keys(totals).sort(function (a, b) {
+            return (totals[b] - totals[a]) || a.localeCompare(b);
+        });
+        var fragment = document.createDocumentFragment();
+        commands.forEach(function (command) {
+            var item = document.createElement("label");
+            item.className = "exclude-item";
+            item.setAttribute("data-command", command.toLowerCase());
+            var box = document.createElement("input");
+            box.type = "checkbox";
+            box.value = command;
+            var name = document.createElement("span");
+            name.className = "exclude-name";
+            name.textContent = command;
+            var total = document.createElement("span");
+            total.className = "exclude-n";
+            total.textContent = number(totals[command]);
+            item.appendChild(box);
+            item.appendChild(name);
+            item.appendChild(total);
+            fragment.appendChild(item);
+        });
+        container.appendChild(fragment);
+        return commands.length;
     }
 
     function parseKeyAttr(value) {
@@ -623,7 +704,7 @@
         var store = periodKeyStore(period);
         var pairs;
         if (period === "now") {
-            var c = counts[modeId] || {};
+            var c = visibleCounts()[modeId] || {};
             var t = catalog[modeId] || {};
             pairs = Object.keys(c).map(function (command) {
                 return [command, c[command], modeId];
@@ -641,7 +722,9 @@
             if (row[0] !== p) continue;
             var modeName = names[row[1]];
             if (modeId !== "all" && modeName !== modeId) continue;
-            out.push([names[row[2]], row[3], modeName]);
+            var command = names[row[2]];
+            if (isExcluded(command)) continue;
+            out.push([command, row[3], modeName]);
         }
         return bagFrom(out, function (command, m) {
             var entry = (catalog[m] || {})[command] ||
@@ -745,7 +828,13 @@
     function sortValue(row, key) {
         switch (key) {
         case "count":
-            return parseInt(row.children[3].getAttribute("data-count"), 10) || 0;
+            /* the count sits in the cell marked data-count; the character
+               table keeps it in its first column, the mode tables in the
+               fourth */
+            var cell = row.querySelector("td[data-count]");
+            return cell
+                ? (parseInt(cell.getAttribute("data-count"), 10) || 0)
+                : 0;
         case "percent":
             return parseFloat(row.children[1].textContent) || 0;
         case "shortcut":
@@ -764,8 +853,11 @@
     }
 
     var sortState = { key: "count", dir: -1 };
+    /* the character table has its own order: sorting it must not reshuffle
+       the per-mode tables, and their Shortcut column does not exist here */
+    var charSortState = { key: "count", dir: -1 };
 
-    function sortRowsOf(table, key, direction) {
+    function sortRowsOf(table, key, direction, state) {
         var tbody = table.querySelector("tbody");
         if (!tbody) return;
         var rows = Array.prototype.slice.call(tbody.rows);
@@ -790,24 +882,28 @@
             header.parentNode.setAttribute(
                 "aria-sort", direction > 0 ? "ascending" : "descending");
         }
-        sortState.key = key;
-        sortState.dir = direction;
+        var store = state || sortState;
+        store.key = key;
+        store.dir = direction;
         table.dataset.sortKey = key;
         table.dataset.sortDir = String(direction);
     }
 
-    function makeSortable(table) {
+    function makeSortable(table, state, propagate) {
+        state = state || sortState;
+        if (propagate === undefined) propagate = true;
         var buttons = table.querySelectorAll("th button.sort");
         Array.prototype.forEach.call(buttons, function (button) {
             button.addEventListener("click", function () {
                 var key = button.getAttribute("data-sort");
                 var direction = -1;
-                if (key === sortState.key) {
-                    direction = -sortState.dir;
+                if (key === state.key) {
+                    direction = -state.dir;
                 } else if (key === "command" || key === "shortcut") {
                     direction = 1;      /* names read best A-to-Z */
                 }
-                sortRowsOf(table, key, direction);
+                sortRowsOf(table, key, direction, state);
+                if (!propagate) return;
                 /* the other mode tables inherit the choice, so switching
                    modes never silently changes the order */
                 Array.prototype.forEach.call(
@@ -823,7 +919,7 @@
 
     function periodModeCounts(period) {
         /* mode -> {command: presses}; "now" uses the tables read at boot */
-        if (period === "now") return counts;
+        if (period === "now") return visibleCounts();
         var out = Object.create(null);
         if (!history) return out;
         var p = history.periodIndex[period];
@@ -835,6 +931,7 @@
             if (row[0] !== p) continue;
             var mode = names[row[1]];
             var command = names[row[2]];
+            if (isExcluded(command)) continue;
             if (!out[mode]) out[mode] = Object.create(null);
             out[mode][command] = (out[mode][command] || 0) + row[3];
         }
@@ -943,6 +1040,113 @@
         table.querySelector("tbody").innerHTML = html ||
             "<tr><td colspan=\"4\" class=\"empty\">no presses in this period</td></tr>";
         sortRowsOf(table, sortState.key, sortState.dir);
+    }
+
+    /* ---------- typed characters ----------
+       Every character a self-insert command produced, one row per distinct
+       character, summed over the major modes.  The all-time table is written
+       by Emacs for readers without JavaScript; this rebuilds it for the
+       chosen period and for the commands ticked in the Exclude panel. */
+
+    function selfInsertCommandP(command) {
+        /* `self-insert-command' is remapped in many modes
+           (org-self-insert-command and friends) */
+        return command === "self-insert-command" ||
+            (command.length > 20 &&
+             command.slice(command.length - 20) === "-self-insert-command");
+    }
+
+    function characterKeyP(key) {
+        if (typeof key !== "string" || !key.length) return false;
+        if (key === "SPC") return true;      /* the space bar types a space */
+        if (key.length === 1) return key.charCodeAt(0) >= 32;
+        /* an emoji is one character, stored as a surrogate pair */
+        return key.length === 2 &&
+            key.charCodeAt(0) >= 0xD800 && key.charCodeAt(0) <= 0xDBFF;
+    }
+
+    function characterLabel(key) {
+        return key === "SPC" ? "\u2423" : key;
+    }
+
+    function characterBag(period) {
+        var out = Object.create(null);
+        function add(command, key, count) {
+            if (!selfInsertCommandP(command) || isExcluded(command)) return;
+            if (!characterKeyP(key)) return;
+            var label = characterLabel(key);
+            out[label] = (out[label] || 0) + count;
+        }
+        if (period === "now") {
+            realModes(catalog).forEach(function (mode) {
+                var commands = catalog[mode];
+                Object.keys(commands).forEach(function (command) {
+                    var keys = commands[command].keys;
+                    if (keys) {
+                        keys.forEach(function (pair) {
+                            add(command, pair[0], pair[1]);
+                        });
+                    }
+                });
+            });
+            return out;
+        }
+        var store = periodKeyStore(period);
+        Object.keys(store || {}).forEach(function (mode) {
+            Object.keys(store[mode]).forEach(function (command) {
+                store[mode][command].forEach(function (pair) {
+                    add(command, pair[0], pair[1]);
+                });
+            });
+        });
+        return out;
+    }
+
+    var characterCache = { period: null, gen: -1, data: null };
+
+    function characterData(period) {
+        if (characterCache.period === period &&
+            characterCache.gen === excludeGeneration) {
+            return characterCache.data;
+        }
+        var bag = characterBag(period);
+        var total = 0;
+        var rows = Object.keys(bag).map(function (label) {
+            total += bag[label];
+            return { label: label, count: bag[label] };
+        });
+        characterCache = {
+            period: period,
+            gen: excludeGeneration,
+            data: { total: total, rows: rows }
+        };
+        return characterCache.data;
+    }
+
+    var characterBuilt = { period: null, gen: -1 };
+
+    function refreshCharTable(period) {
+        var table = document.getElementById("char-table");
+        if (!table) return;
+        if (characterBuilt.period === period &&
+            characterBuilt.gen === excludeGeneration) {
+            return;
+        }
+        characterBuilt = { period: period, gen: excludeGeneration };
+        var data = characterData(period);
+        var html = data.rows.map(function (row) {
+            var percent = data.total ? (row.count * 100 / data.total) : 0;
+            return "<tr><td data-count=\"" + row.count + "\">" +
+                number(row.count) + "</td><td>" + percent.toFixed(2) +
+                "%</td><td>" + escapeHTML(row.label) + "</td></tr>";
+        }).join("");
+        table.querySelector("tbody").innerHTML = html ||
+            "<tr><td colspan=\"3\" class=\"empty\">no characters typed " +
+            (period === "now" ? "by a self-insert command" : "in this period") +
+            "</td></tr>";
+        table.dataset.period = period;
+        table.dataset.total = String(data.total);
+        sortRowsOf(table, charSortState.key, charSortState.dir, charSortState);
     }
 
     /* ---------- key focus ---------- */
@@ -1131,12 +1335,86 @@
                                          if (table) makeSortable(table);
                                      });
 
+        /* the character table sorts on its own: it has no Shortcut column
+           and it must not drag the per-mode tables into a new order */
+        var charTable = document.getElementById("char-table");
+        if (charTable) makeSortable(charTable, charSortState, false);
+
 
         function showSection(mode) {
             Array.prototype.forEach.call(allSections, function (section) {
                 section.hidden = section.getAttribute("data-mode") !== mode;
             });
         }
+
+        /* ---------- exclusion checklist wiring ---------- */
+
+        var excludeList = document.getElementById("exclude-list");
+        var excludeFilter = document.getElementById("exclude-filter");
+        var excludeClear = document.getElementById("exclude-clear");
+        var excludeSummary = document.getElementById("exclude-summary");
+        var excludeTotal = excludeList ? buildExcludeList(excludeList) : 0;
+
+        function updateExcludeSummary() {
+            var ticked = 0;
+            Object.keys(excluded).forEach(function () { ticked += 1; });
+            excludedCount = ticked;
+            if (excludeSummary) {
+                excludeSummary.textContent = ticked
+                    ? ticked + " of " + excludeTotal + " ticked"
+                    : "none";
+            }
+        }
+
+        /* Drop the cached views and redraw everything from the new filter. */
+        function invalidate() {
+            excludeGeneration += 1;
+            lastPeriod = null;
+            allSections.forEach(function (section) {
+                section.dataset.built = "";
+            });
+            render();
+        }
+
+        if (excludeList) {
+            excludeList.addEventListener("change", function (event) {
+                var box = event.target;
+                if (!box || box.type !== "checkbox") return;
+                if (box.checked) excluded[box.value] = true;
+                else delete excluded[box.value];
+                updateExcludeSummary();
+                invalidate();
+            });
+        }
+
+        if (excludeFilter && excludeList) {
+            excludeFilter.addEventListener("input", function () {
+                var query = excludeFilter.value.trim().toLowerCase();
+                Array.prototype.forEach.call(excludeList.children,
+                                            function (item) {
+                    item.hidden = query &&
+                        item.getAttribute("data-command").indexOf(query) < 0;
+                });
+            });
+        }
+
+        if (excludeClear && excludeList) {
+            excludeClear.addEventListener("click", function () {
+                Array.prototype.forEach.call(
+                    excludeList.querySelectorAll("input[type=checkbox]"),
+                    function (box) { box.checked = false; });
+                excluded = Object.create(null);
+                if (excludeFilter) excludeFilter.value = "";
+                Array.prototype.forEach.call(excludeList.children,
+                                            function (item) {
+                    item.hidden = false;
+                });
+                updateExcludeSummary();
+                invalidate();
+            });
+        }
+
+        updateExcludeSummary();
 
         function render() {
             var mode = modeSelect.value;
@@ -1157,6 +1435,9 @@
                 rebuildSection(section, data, period);
                 section.dataset.built = "1";
             }
+            /* the typed-character table sits below the mode tables and
+               follows the same period (and the same Exclude list) */
+            refreshCharTable(period);
 
             /* the focused key and the keys it is used with come from the
                rows that are on screen, so they follow the mode and period */
@@ -1305,4 +1586,783 @@
     } else {
         boot();
     }
+}());
+
+/* ---------- relationship graph ---------- */
+
+/* The unbound graph is a concentric force layout: major modes on the inner
+ * ring, the commands they ran on the middle ring, the characters those
+ * commands typed on the outer ring.  Each mode owns an angular sector
+ * sized by how many nodes it has, and same-ring nodes repel each other, so
+ * the rings stay evenly spread instead of collapsing into a clump.  The
+ * data island holds one tab-separated record per line; everything here is
+ * inline, so the report stays a single self-contained file. */
+(function () {
+    "use strict";
+
+    var island = document.getElementById("graph-data");
+    var canvas = document.getElementById("unbound-graph");
+    var tip = document.getElementById("graph-tip");
+    var fallback = document.getElementById("graph-fallback");
+    if (!island || !canvas || !canvas.getContext) { return; }
+
+    var ctx = canvas.getContext("2d");
+
+    function fail() {
+        if (canvas.parentNode) { canvas.parentNode.hidden = true; }
+        if (fallback) { fallback.hidden = false; }
+    }
+
+    /* ---- records ----
+       The island is the all-time view: one record per mode, command and
+       typed character.  A period view is the part of that island that
+       falls inside the period, so nothing here has to be recomputed in
+       Emacs: the history payload already holds the presses of every period
+       and the keys really pressed during it. */
+
+    function parseRecords(text) {
+        var out = [];
+        (text || "").split("\n").forEach(function (line) {
+            if (!line) { return; }
+            var fields = line.split("\t");
+            var count = parseInt(fields[2], 10);
+            if (!fields[1] || isNaN(count)) { return; }
+            out.push({
+                kind: fields[0],
+                mode: fields[1],
+                count: count,
+                label: fields[3] || "",
+                parent: fields[4] || ""
+            });
+        });
+        return out;
+    }
+
+    var islandRecords = parseRecords(island.textContent);
+    if (!islandRecords.length) { fail(); return; }
+
+    var historyData = null;
+    var periodIndex = Object.create(null);
+    (function () {
+        var node = document.getElementById("keyfreq-data");
+        if (!node) { return; }
+        try {
+            historyData = JSON.parse(node.textContent);
+        } catch (e) {
+            historyData = null;
+            return;
+        }
+        historyData.periods.forEach(function (period, i) {
+            periodIndex[period] = i;
+        });
+    }());
+
+    /* A command that typed characters owns them; every other command the
+       island kept has no key binding at all.  Both facts hold for any
+       period, because a period is a subset of all time. */
+    var charOwners = Object.create(null);
+    var unbound = Object.create(null);
+    islandRecords.forEach(function (record) {
+        if (record.kind === "C" && record.parent) {
+            charOwners[record.mode + "\u0001" + record.parent] = true;
+        }
+    });
+    islandRecords.forEach(function (record) {
+        if (record.kind !== "K") { return; }
+        var id = record.mode + "\u0001" + record.label;
+        if (!charOwners[id]) { unbound[id] = true; }
+    });
+
+    /* A typed character is one non-ASCII character; an emoji arrives as a
+       surrogate pair, which is still one character in Emacs. */
+    function typedChar(name) {
+        if (typeof name !== "string" || !name.length) { return false; }
+        if (name.length === 1) { return name.charCodeAt(0) >= 0x80; }
+        return name.length === 2 &&
+            name.charCodeAt(0) >= 0xD800 && name.charCodeAt(0) <= 0xDBFF;
+    }
+
+    var periodRecordCache = Object.create(null);
+
+    function recordsForPeriod(period) {
+        if (!historyData || period === "now") { return islandRecords; }
+        if (periodRecordCache[period]) { return periodRecordCache[period]; }
+        var p = periodIndex[period];
+        if (p === undefined) { return islandRecords; }
+
+        var names = historyData.names;
+        var counts = Object.create(null);    /* mode -> command -> presses */
+        var chars = Object.create(null);     /* mode -> command -> char -> count */
+        var rows = historyData.rows;
+        var i;
+        var row;
+        var mode;
+        var command;
+        for (i = 0; i < rows.length; i += 1) {
+            row = rows[i];
+            if (row[0] !== p) { continue; }
+            mode = names[row[1]];
+            command = names[row[2]];
+            if (!mode || !command) { continue; }
+            var bag = counts[mode] || (counts[mode] = Object.create(null));
+            bag[command] = (bag[command] || 0) + row[3];
+        }
+
+        var keyRows = historyData.keyRows || [];
+        var keyNames = historyData.keyNames || [];
+        for (i = 0; i < keyRows.length; i += 1) {
+            var keyRow = keyRows[i];
+            if (keyRow.length < 5 || keyRow[0] !== p) { continue; }
+            mode = names[keyRow[1]];
+            command = names[keyRow[2]];
+            var keyLabel = keyNames[keyRow[3]];
+            if (!mode || !command || !typedChar(keyLabel)) { continue; }
+            if (!counts[mode] || !counts[mode][command]) { continue; }
+            var byCommand = chars[mode] || (chars[mode] = Object.create(null));
+            var entries = byCommand[command] ||
+                (byCommand[command] = Object.create(null));
+            entries[keyLabel] = (entries[keyLabel] || 0) + keyRow[4];
+        }
+
+        var records = [];
+        Object.keys(counts).forEach(function (modeName) {
+            var bag = counts[modeName];
+            var total = 0;
+            var nodes = [];
+            Object.keys(bag).forEach(function (name) {
+                total += bag[name];
+                var typed = chars[modeName] && chars[modeName][name];
+                if (typed) {
+                    /* the characters hang off the command that typed them,
+                       so the command is drawn even when it has a binding */
+                    Object.keys(typed).forEach(function (label) {
+                        nodes.push({
+                            kind: "C", mode: modeName, count: typed[label],
+                            label: label, parent: name
+                        });
+                    });
+                    nodes.push({
+                        kind: "K", mode: modeName, count: bag[name],
+                        label: name, parent: ""
+                    });
+                } else if (unbound[modeName + "\u0001" + name]) {
+                    nodes.push({
+                        kind: "K", mode: modeName, count: bag[name],
+                        label: name, parent: ""
+                    });
+                }
+            });
+            if (nodes.length) {
+                records.push({
+                    kind: "M", mode: modeName, count: total,
+                    label: "", parent: ""
+                });
+                Array.prototype.push.apply(records, nodes);
+            }
+        });
+        periodRecordCache[period] = records;
+        return records;
+    }
+
+    /* ---- layout ---- */
+
+    var nodes = [];
+    var links = [];
+    var byId = Object.create(null);
+    var maxMode = 1;
+    var maxItem = 1;
+    var radii = [0, 0, 0];
+
+    function build(records) {
+        nodes = [];
+        links = [];
+        byId = Object.create(null);
+        maxMode = 1;
+        maxItem = 1;
+
+        records.forEach(function (record) {
+            if (record.kind === "M") {
+                var hub = {
+                    id: "mode:" + record.mode, label: record.mode, kind: "mode",
+                    count: record.count, mode: record.mode, r: 0
+                };
+                nodes.push(hub);
+                byId[hub.id] = hub;
+                if (record.count > maxMode) { maxMode = record.count; }
+            } else {
+                var nodeId = "mode:" + record.mode + "::" + record.label;
+                var node = {
+                    id: nodeId, label: record.label,
+                    kind: record.kind === "C" ? "char" : "command",
+                    count: record.count, mode: record.mode,
+                    parent: record.parent, r: 0
+                };
+                nodes.push(node);
+                byId[nodeId] = node;
+                if (record.count > maxItem) { maxItem = record.count; }
+            }
+        });
+
+        if (!nodes.length) { return false; }
+
+        nodes.forEach(function (node) {
+            if (node.kind === "mode") {
+                node.r = 6 + 16 * Math.sqrt(node.count / maxMode);
+            } else if (node.kind === "char") {
+                node.r = Math.max(10, 5 + 10 * Math.sqrt(node.count / maxItem));
+            } else {
+                node.r = 4 + 12 * Math.sqrt(node.count / maxItem);
+            }
+            node.level = node.kind === "mode" ? 0 : (node.kind === "char" ? 2 : 1);
+            node.vx = 0;
+            node.vy = 0;
+            node.held = false;
+        });
+
+        /* mode -> command -> character: a character hangs off the command
+         * that typed it.  A character whose command was not kept falls
+         * back to its mode hub. */
+        nodes.forEach(function (node) {
+            if (node.kind === "mode") { return; }
+            var source = "mode:" + node.mode;
+            if (node.parent) {
+                var parentId = "mode:" + node.mode + "::" + node.parent;
+                if (byId[parentId]) { source = parentId; }
+            }
+            links.push({ source: source, target: node.id, weight: node.count });
+        });
+
+        var modes = nodes.filter(function (node) { return node.kind === "mode"; });
+        var itemCount = nodes.length - modes.length;
+        /* room for one node every ~15px around the middle ring */
+        var chord = Math.max(200, (itemCount * 15) / (2 * Math.PI));
+        /* the three rings keep a readable ratio: the mode ring would
+         * otherwise shrink to a dot inside a very wide command ring */
+        radii = [Math.round(chord * 0.5), chord, chord + 95];
+        var twoPi = Math.PI * 2;
+        var step = twoPi / Math.max(itemCount, 1);
+        var cursor = 0;
+
+        modes.forEach(function (modeNode) {
+            var kids = nodes.filter(function (node) {
+                return node.kind === "command" && node.mode === modeNode.label;
+            });
+            var chars = nodes.filter(function (node) {
+                return node.kind === "char" && node.mode === modeNode.label;
+            });
+            var weight = Math.max(1, kids.length + chars.length);
+            var span = step * weight;
+            modeNode.angle = cursor + span / 2;
+            kids.forEach(function (kid, index) {
+                kid.angle = cursor + span * (index + 0.5) / kids.length;
+            });
+            cursor += span;
+        });
+
+        /* characters sit beside the command that typed them */
+        nodes.forEach(function (node) {
+            if (node.kind !== "char") { return; }
+            var parent = node.parent
+                ? byId["mode:" + node.mode + "::" + node.parent] : null;
+            var hub = byId["mode:" + node.mode];
+            var base = parent ? parent.angle : (hub ? hub.angle : 0);
+            var siblings = nodes.filter(function (other) {
+                return other.kind === "char" &&
+                    other.mode === node.mode && other.parent === node.parent;
+            });
+            var index = siblings.indexOf(node);
+            var spread = 0.08;
+            node.angle = base + (index - (siblings.length - 1) / 2) * spread;
+        });
+
+        nodes.forEach(function (node) {
+            var radius = radii[node.level];
+            var angle = typeof node.angle === "number" ? node.angle : 0;
+            node.x = Math.cos(angle) * radius;
+            node.y = Math.sin(angle) * radius;
+        });
+
+        return true;
+    }
+
+    var width = 0;
+    var height = 0;
+    var dpr = 1;
+    var alpha = 1;
+    var view = { k: 1, x: 0, y: 0 };
+    var hover = null;
+    var neighbours = Object.create(null);
+    var dragging = null;
+    var panning = null;
+    /* the first wake() starts the loop; running stays false until then */
+    var running = false;
+    var fitted = false;
+
+    function resize() {
+        dpr = window.devicePixelRatio || 1;
+        var rect = canvas.getBoundingClientRect();
+        width = rect.width || 900;
+        height = rect.height || 560;
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+        draw();
+    }
+
+    function toWorld(px, py) {
+        return {
+            x: (px - width / 2 - view.x) / view.k,
+            y: (py - height / 2 - view.y) / view.k
+        };
+    }
+
+    function simulate() {
+        var i;
+        var j;
+        var a;
+        var b;
+        var dx;
+        var dy;
+        var d;
+        var need;
+        var push;
+
+        /* radial springs hold every node on its ring */
+        nodes.forEach(function (node) {
+            if (node.held) { return; }
+            var radius = Math.sqrt(node.x * node.x + node.y * node.y) || 1;
+            var pull = (radii[node.level] - radius) * 0.06;
+            node.vx += node.x / radius * pull;
+            node.vy += node.y / radius * pull;
+        });
+
+        /* nodes on the same ring repel each other, so a ring spreads its
+         * nodes instead of stacking them.  Every typed character is drawn,
+         * so a report can hold thousands of nodes; a grid keeps the
+         * repulsion local instead of comparing every pair. */
+        var cell = 64;
+        var grid = Object.create(null);
+        nodes.forEach(function (node, index) {
+            var gx = Math.floor(node.x / cell);
+            var gy = Math.floor(node.y / cell);
+            var bucket = grid[node.level + ":" + gx + ":" + gy];
+            if (bucket) { bucket.push(index); } else {
+                grid[node.level + ":" + gx + ":" + gy] = [index];
+            }
+        });
+        for (i = 0; i < nodes.length; i += 1) {
+            a = nodes[i];
+            var ax = Math.floor(a.x / cell);
+            var ay = Math.floor(a.y / cell);
+            for (var ox = -1; ox <= 1; ox += 1) {
+                for (var oy = -1; oy <= 1; oy += 1) {
+                    var near = grid[a.level + ":" + (ax + ox) + ":" + (ay + oy)];
+                    if (!near) { continue; }
+                    for (var k = 0; k < near.length; k += 1) {
+                        j = near[k];
+                        if (j <= i) { continue; }
+                        b = nodes[j];
+                        if (a.level !== b.level) { continue; }
+                        dx = b.x - a.x;
+                        dy = b.y - a.y;
+                        d = Math.sqrt(dx * dx + dy * dy);
+                        if (d < 0.01) {
+                            dx = 0.01 * (1 + (j % 5));
+                            dy = 0.01;
+                            d = Math.sqrt(dx * dx + dy * dy);
+                        }
+                        need = a.r + b.r + 8;
+                        if (d >= need) { continue; }
+                        push = (need - d) * 0.25;
+                        a.vx -= dx / d * push;
+                        a.vy -= dy / d * push;
+                        if (!b.held) {
+                            b.vx += dx / d * push;
+                            b.vy += dy / d * push;
+                        }
+                    }
+                }
+            }
+        }
+
+        nodes.forEach(function (node) {
+            if (node.held) { return; }
+            node.vx *= 0.9;
+            node.vy *= 0.9;
+            node.x += node.vx * alpha;
+            node.y += node.vy * alpha;
+        });
+    }
+
+    function nodeColor(node) {
+        if (node.kind === "mode") { return "#1f2937"; }
+        return node.kind === "char" ? "#d97706" : "#64748b";
+    }
+
+    function labelFits(rect, occupied) {
+        for (var i = 0; i < occupied.length; i += 1) {
+            var other = occupied[i];
+            if (rect.x < other.x + other.w && rect.x + rect.w > other.x &&
+                rect.y < other.y + other.h && rect.y + rect.h > other.y) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    function drawLabel(node, alphaValue, occupied) {
+        var scale = 1 / view.k;
+        var size = (node.kind === "mode" ? 12 : 11) * scale;
+        ctx.font = (node.kind === "mode" ? "600 " : "") + size +
+            "px -apple-system, Helvetica, Arial, sans-serif";
+        ctx.textBaseline = "middle";
+        if (node.kind === "char") {
+            ctx.fillStyle = "rgba(255,255,255," + alphaValue + ")";
+            ctx.textAlign = "center";
+            ctx.fillText(node.label, node.x, node.y + 0.5 * scale);
+            return;
+        }
+        var rectWidth = ctx.measureText(node.label).width;
+        var rect = {
+            x: node.x + node.r + 4 * scale,
+            y: node.y - size / 2 - 2 * scale,
+            w: rectWidth,
+            h: size + 4 * scale
+        };
+        if (!labelFits(rect, occupied)) { return; }
+        occupied.push(rect);
+        ctx.fillStyle = "rgba(55,65,81," + alphaValue + ")";
+        ctx.textAlign = "left";
+        ctx.fillText(node.label, rect.x, node.y);
+    }
+
+    function draw() {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, width, height);
+        ctx.translate(width / 2 + view.x, height / 2 + view.y);
+        ctx.scale(view.k, view.k);
+
+        var hot = hover ? byId[hover] : null;
+
+        /* Only the part of the world the canvas can show is drawn.  With
+         * every typed character on the page the node list is long, and
+         * measuring labels for nodes outside the viewport would make
+         * zooming crawl. */
+        var margin = 40 / view.k;
+        var left = (-width / 2 - view.x) / view.k - margin;
+        var right = (width / 2 - view.x) / view.k + margin;
+        var top = (-height / 2 - view.y) / view.k - margin;
+        var bottom = (height / 2 - view.y) / view.k + margin;
+        var shown = nodes.filter(function (node) {
+            return node.x + node.r >= left && node.x - node.r <= right &&
+                node.y + node.r >= top && node.y - node.r <= bottom;
+        });
+
+        /* faint guide rings, so the three layers stay legible */
+        ctx.strokeStyle = "rgba(120,120,130,.12)";
+        ctx.lineWidth = 1 / view.k;
+        radii.forEach(function (radius) {
+            ctx.beginPath();
+            ctx.arc(0, 0, radius, 0, Math.PI * 2);
+            ctx.stroke();
+        });
+
+        ctx.strokeStyle = "rgba(120,120,130,.35)";
+        ctx.beginPath();
+        ctx.moveTo(-8, 0);
+        ctx.lineTo(8, 0);
+        ctx.moveTo(0, -8);
+        ctx.lineTo(0, 8);
+        ctx.stroke();
+
+        links.forEach(function (link) {
+            var s = byId[link.source];
+            var t = byId[link.target];
+            if (!s || !t) { return; }
+            var lit = hot && (link.source === hot.id || link.target === hot.id);
+            var toChar = t.kind === "char";
+            ctx.strokeStyle = lit ? "rgba(176,0,0,.55)"
+                : (toChar ? "rgba(217,119,6,.4)" : "rgba(120,120,130,.2)");
+            ctx.lineWidth = lit ? 1.6 : 1;
+            ctx.beginPath();
+            ctx.moveTo(s.x, s.y);
+            ctx.lineTo(t.x, t.y);
+            ctx.stroke();
+        });
+
+        var occupied = shown.map(function (node) {
+            return { x: node.x - node.r, y: node.y - node.r, w: node.r * 2, h: node.r * 2 };
+        });
+
+        shown.forEach(function (node) {
+            var dim = hot && node.id !== hot.id && !neighbours[node.id];
+            ctx.globalAlpha = dim ? 0.25 : 1;
+            ctx.beginPath();
+            ctx.arc(node.x, node.y, node.r, 0, Math.PI * 2);
+            ctx.fillStyle = nodeColor(node);
+            ctx.fill();
+            if (node.id === hover) {
+                ctx.strokeStyle = "#b00000";
+                ctx.lineWidth = 1.5 / view.k;
+                ctx.stroke();
+            }
+            var showLabel = node.id === hover || neighbours[node.id] ||
+                (view.k >= 1.15 && node.r * view.k >= 7);
+            if (showLabel) { drawLabel(node, dim ? 0.35 : 1, occupied); }
+            ctx.globalAlpha = 1;
+        });
+    }
+
+    function fitView() {
+        var minX = Infinity;
+        var minY = Infinity;
+        var maxX = -Infinity;
+        var maxY = -Infinity;
+        nodes.forEach(function (node) {
+            minX = Math.min(minX, node.x - node.r - 4);
+            maxX = Math.max(maxX, node.x + node.r + 4);
+            minY = Math.min(minY, node.y - node.r - 4);
+            maxY = Math.max(maxY, node.y + node.r + 4);
+        });
+        var pad = 30;
+        var spanX = maxX - minX || 1;
+        var spanY = maxY - minY || 1;
+        view.k = Math.min((width - pad * 2) / spanX, (height - pad * 2) / spanY, 1.6);
+        view.x = -(minX + maxX) / 2 * view.k;
+        view.y = -(minY + maxY) / 2 * view.k;
+        draw();
+    }
+
+    function loop() {
+        if (!running) { return; }
+        if (alpha > 0.02) {
+            simulate();
+            alpha *= 0.985;
+            draw();
+        } else {
+            if (!fitted) {
+                fitted = true;
+                fitView();
+            }
+            running = false;
+        }
+        if (running) { window.requestAnimationFrame(loop); }
+    }
+
+    function wake(strength) {
+        alpha = Math.max(alpha, strength);
+        if (!running) {
+            running = true;
+            window.requestAnimationFrame(loop);
+        }
+    }
+
+    function pick(px, py) {
+        var world = toWorld(px, py);
+        var best = null;
+        var bestD = Infinity;
+        nodes.forEach(function (node) {
+            var dx = node.x - world.x;
+            var dy = node.y - world.y;
+            var d = Math.sqrt(dx * dx + dy * dy);
+            if (d <= node.r + 4 && d < bestD) {
+                best = node;
+                bestD = d;
+            }
+        });
+        return best;
+    }
+
+    function updateHover(node, px, py) {
+        neighbours = Object.create(null);
+        if (node) {
+            links.forEach(function (link) {
+                if (link.source === node.id) { neighbours[link.target] = true; }
+                if (link.target === node.id) { neighbours[link.source] = true; }
+            });
+        }
+        hover = node ? node.id : null;
+        if (tip) {
+            if (node) {
+                tip.hidden = false;
+                tip.textContent = node.label + " · " + node.count + " presses";
+                tip.style.left = px + "px";
+                tip.style.top = py + "px";
+            } else {
+                tip.hidden = true;
+            }
+        }
+        draw();
+    }
+
+    canvas.addEventListener("pointerdown", function (event) {
+        var node = pick(event.offsetX, event.offsetY);
+        canvas.setPointerCapture(event.pointerId);
+        if (node) {
+            /* held, not fixed: letting go returns the node to the layout */
+            node.held = true;
+            dragging = node;
+            node.vx = 0;
+            node.vy = 0;
+            wake(0.6);
+        } else {
+            panning = {
+                x: event.clientX,
+                y: event.clientY,
+                vx: view.x,
+                vy: view.y
+            };
+        }
+    });
+
+    canvas.addEventListener("pointermove", function (event) {
+        var px = event.offsetX;
+        var py = event.offsetY;
+        if (dragging) {
+            var world = toWorld(px, py);
+            dragging.x = world.x;
+            dragging.y = world.y;
+            dragging.vx = 0;
+            dragging.vy = 0;
+            draw();
+            return;
+        }
+        if (panning) {
+            view.x = panning.vx + (event.clientX - panning.x);
+            view.y = panning.vy + (event.clientY - panning.y);
+            draw();
+            return;
+        }
+        updateHover(pick(px, py), px, py);
+    });
+
+    function release(event) {
+        if (dragging) {
+            dragging.held = false;
+            dragging = null;
+            wake(0.4);
+        }
+        panning = null;
+        if (event && canvas.releasePointerCapture) {
+            try { canvas.releasePointerCapture(event.pointerId); } catch (e) { /* ignore */ }
+        }
+    }
+
+    canvas.addEventListener("pointerup", release);
+    canvas.addEventListener("pointercancel", release);
+    canvas.addEventListener("pointerleave", function () {
+        updateHover(null, 0, 0);
+    });
+
+    canvas.addEventListener("wheel", function (event) {
+        event.preventDefault();
+        var factor = Math.exp(-event.deltaY * 0.0015);
+        var next = Math.min(4, Math.max(0.25, view.k * factor));
+        var px = event.offsetX - width / 2;
+        var py = event.offsetY - height / 2;
+        view.x = px - (px - view.x) * (next / view.k);
+        view.y = py - (py - view.y) * (next / view.k);
+        view.k = next;
+        draw();
+    }, { passive: false });
+
+    canvas.addEventListener("dblclick", function () {
+        nodes.forEach(function (node) {
+            var radius = radii[node.level];
+            node.x = Math.cos(node.angle) * radius;
+            node.y = Math.sin(node.angle) * radius;
+            node.vx = 0;
+            node.vy = 0;
+            node.held = false;
+        });
+        fitted = false;
+        wake(0.9);
+    });
+
+    /* The card follows the report's Period menu: the same island is cut
+     * down to the presses and keys the chosen period really holds. */
+    var wrap = canvas.parentNode;
+    var legend = document.querySelector(".graph-legend");
+    var emptyNote = document.getElementById("graph-period-empty");
+    var periodSelect = document.getElementById("period-select");
+
+    function periodLabel(period) {
+        if (periodSelect) {
+            var option = periodSelect.options[periodSelect.selectedIndex];
+            if (option) { return option.textContent; }
+        }
+        return period === "now" ? "all time" : period;
+    }
+
+    function describe(period) {
+        var modes = 0;
+        var chars = 0;
+        var commands = 0;
+        nodes.forEach(function (node) {
+            if (node.kind === "mode") { modes += 1; }
+            else if (node.kind === "char") { chars += 1; }
+            else { commands += 1; }
+        });
+        canvas.setAttribute("data-period", period);
+        canvas.setAttribute(
+            "aria-label",
+            "Relationship graph, " + periodLabel(period) + ": " + modes +
+            (modes === 1 ? " mode, " : " modes, ") + commands +
+            (commands === 1 ? " command, " : " commands, ") + chars +
+            (chars === 1 ? " typed character" : " typed characters") + "."
+        );
+    }
+
+    function apply(period) {
+        var drawn = build(recordsForPeriod(period));
+        hover = null;
+        neighbours = Object.create(null);
+        dragging = null;
+        panning = null;
+        view = { k: 1, x: 0, y: 0 };
+        alpha = 1;
+        fitted = false;
+        if (emptyNote) { emptyNote.hidden = drawn; }
+        if (wrap) { wrap.hidden = !drawn; }
+        if (legend) { legend.hidden = !drawn; }
+        if (fallback) { fallback.hidden = true; }
+        if (!drawn) {
+            canvas.setAttribute("data-period", period);
+            canvas.setAttribute(
+                "aria-label",
+                "Relationship graph, " + periodLabel(period) +
+                ": nothing outside the keyboard"
+            );
+            return;
+        }
+        resize();
+        settleLocal(120);
+        if (alpha <= 0.02) {
+            fitted = true;      /* a static view has no loop to fit it later */
+            fitView();
+        }
+        draw();
+        wake(0);
+        describe(period);
+    }
+
+    if (periodSelect) {
+        periodSelect.addEventListener("change", function () {
+            apply(periodSelect.value);
+        });
+    }
+    window.addEventListener("resize", resize);
+    window.addEventListener("load", function () { wake(1); });
+
+    /* settle locally before the first frame: a background tab (or a
+     * headless capture) may never deliver a second animation frame, and the
+     * rings should already look like rings when that happens */
+    function settleLocal(steps) {
+        var i;
+        for (i = 0; i < steps && alpha > 0.02; i += 1) {
+            simulate();
+            alpha *= 0.95;
+        }
+    }
+
+    apply(periodSelect ? periodSelect.value : "now");
 }());

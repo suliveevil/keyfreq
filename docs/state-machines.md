@@ -20,7 +20,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## A. 按键采集
 
-代码锚点：`keyfreq-pre-command-hook`（737）、`keyfreq--record-keys`（782）、`keyfreq--record-prompt`（693）、`keyfreq--prompt-functions`（709）。
+代码锚点：`keyfreq-pre-command-hook`（750）、`keyfreq--record-keys`（795）、`keyfreq--record-prompt`（706）、`keyfreq--prompt-functions`（722）。
 
 状态：
 
@@ -51,7 +51,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## B. 保存事务：日志 + 快照
 
-代码锚点：`keyfreq-table-save`（3298）、`keyfreq--log-append`（2620）、`keyfreq--log-replay-into`（2711）、`keyfreq--log-compact`（2877）、`keyfreq--log-compact-1`（2821）、`keyfreq--log-fold`（2775）、`keyfreq--archive-logged-deltas`（3267）、`keyfreq--log-maintenance`（3243）、`keyfreq--log-record`（2589）、`keyfreq--key-file`（770）、`keyfreq--key-daily-file`（1310）。
+代码锚点：`keyfreq-table-save`（3543）、`keyfreq--log-append`（2865）、`keyfreq--log-replay-into`（2956）、`keyfreq--log-compact`（3122）、`keyfreq--log-compact-1`（3066）、`keyfreq--log-fold`（3020）、`keyfreq--archive-logged-deltas`（3512）、`keyfreq--log-maintenance`（3488）、`keyfreq--log-record`（2834）、`keyfreq--key-file`（783）、`keyfreq--key-daily-file`（1327）。
 
 状态：
 
@@ -156,7 +156,7 @@ sequenceDiagram
 
 ## D. 模式生命周期
 
-代码锚点：`keyfreq-mode`（150）、`keyfreq-autosave-mode`（3543）、`keyfreq-autosave--do`（3570）、`keyfreq-mustsave--do`（3575）。
+代码锚点：`keyfreq-mode`（150）、`keyfreq-autosave-mode`（3788）、`keyfreq-autosave--do`（3815）、`keyfreq-mustsave--do`（3820）。
 
 状态：`keyfreq-mode` 开关、`keyfreq-autosave-mode` 开关、`pre-command-hook` 是否安装、`kill-emacs-hook` 是否安装、autosave timer、prompt advice 列表。
 
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ## E. 归档分层与压缩
 
-代码锚点：`keyfreq--compact-move`（1570）、`keyfreq--compact-commit`（1488）、`keyfreq--compact-finish`（1541）、`keyfreq--compact-locked`（1611）。
+代码锚点：`keyfreq--compact-move`（1587）、`keyfreq--compact-commit`（1505）、`keyfreq--compact-finish`（1558）、`keyfreq--compact-locked`（1628）。
 
 状态：日归档、月归档、年归档、`.compact` 暂存区（按 tier 分子目录）、`<period>.old.<ext>`、暂存区内的日/月文件。
 
@@ -203,7 +203,7 @@ sequenceDiagram
 
 ## F. 报告周期
 
-代码锚点：`keyfreq--report-snapshots`（1794）、`keyfreq--rebuild-rollup-locked`（1732）、`keyfreq--recent-archives`（1365）。
+代码锚点：`keyfreq--report-snapshots`（1811）、`keyfreq--rebuild-rollup-locked`（1749）、`keyfreq--recent-archives`（1382）。
 
 状态：只读快照，不改变持久层。报告周期决定读哪些层：
 
@@ -220,16 +220,19 @@ sequenceDiagram
 
 ## G. 前端交互
 
-代码锚点：`script.js` 的 `boot`（1038）、`render`（1141）、`refreshModeStats`（870）、`periodModeCounts`（824）、`buildPeriodKeys`（681）。
+代码锚点：`script.js` 的 `boot`（1242）、`render`（1419）、`refreshModeStats`（967）、`periodModeCounts`（920）、`buildPeriodKeys`（764）、`recordsForPeriod`（1687）、`apply`（2315）、`characterBag`（1072）、`refreshCharTable`（1128）。
 
-状态：当前周期（`now` / `today` / 7 天 / 30 天 / 年）、模式筛选（`all` 或具体 mode）、表格排序键（`table.dataset.sortKey`）、周期按键缓存 `periodKeyCache`。
+状态：当前周期（`now` / `today` / 7 天 / 30 天 / 年）、模式筛选（`all` 或具体 mode）、表格排序键（`table.dataset.sortKey`）、周期按键缓存 `periodKeyCache`、周期图谱缓存 `periodRecordCache`、字符表排序键 `charSortState`。
 
 | 触发 | 守卫 | 动作 |
 |------|------|------|
-| 切换周期 | 周期在 `periodIndex` 中 | 重算该周期的 mode 统计；按键优先用该周期的 `keyRows` |
+| 切换周期 | 周期在 `periodIndex` 中 | 重算该周期的 mode 统计；按键优先用该周期的 `keyRows`；关系图谱用同一周期的行与按键重建节点；字符表按同一周期重建行 |
 | 切换模式 | mode 名在 `names` 中 | 只保留该 mode 的行；`all` 不过滤 |
 | 点击表头 | — | 改 `sortKey`，重排当前表 |
+| 点击字符表表头 | — | 只改 `charSortState`，重排字符表，不传播到模式表 |
 | 首次需要某周期按键 | 缓存未命中 | `buildPeriodKeys` 建缓存；无 `keyRows` 时回退到总表按键分布 |
+| 首次需要某周期图谱 | 缓存未命中 | `recordsForPeriod` 从 `rows` 与 `keyRows` 建节点；无节点时收起画布并给出说明 |
+| 首次需要某周期字符 | 缓存未命中 | `characterBag` 汇总该周期 self-insert 命令的单字符键；字符表缓存按周期与排除代次失效 |
 
 这一层不持久化，也不参与 TLA+ 模型；它的错误表现为展示口径不一致，不会写坏数据。
 

@@ -652,6 +652,19 @@ the other half in the journal, where the next flush would add it twice."
         keyfreq--fast-key-journal nil)
   (clrhash keyfreq-char-table))
 
+(defun keyfreq--self-insert-command-p (command)
+  "Non-nil when COMMAND inserts the character that triggered it.
+
+`self-insert-command' is remapped in many modes: org buffers run
+`org-self-insert-command', and other packages follow the same naming
+convention.  The plain name is matched as well as the suffix: a
+suffix test alone rejects `self-insert-command' itself, and every
+character typed through it would then stop being counted."
+  (and (symbolp command)
+       (let ((name (symbol-name command)))
+         (or (string= name "self-insert-command")
+             (string-suffix-p "-self-insert-command" name)))))
+
 (defun keyfreq--fast-pre-command-hook ()
   "Count the command in `real-last-command' with the fast path."
   (let* ((command real-last-command)
@@ -659,10 +672,10 @@ the other half in the journal, where the next flush would add it twice."
          (keys keyfreq--last-keys)
          (prefix keyfreq--last-prefix))
     (when (and command (symbolp command) mode)
-      (let ((chars (if (eq command 'self-insert-command)
+      (let ((chars (if (keyfreq--self-insert-command-p command)
                        (if prefix (max 0 (prefix-numeric-value prefix)) 1)
                      0)))
-        (if (and (eq command 'self-insert-command)
+        (if (and (keyfreq--self-insert-command-p command)
                  (integerp keys)
                  (> keyfreq--fast-run-invocations 0)
                  (eq mode keyfreq--fast-run-mode)
@@ -827,16 +840,20 @@ backup keeps that too."
     (keyfreq--write-table pending file)))
 
 (defun keyfreq--recorded-keys ()
-  "Return a table mapping (MODE COMMAND) to an alist of (KEYS . COUNT)."
-  (let ((table (make-hash-table :test 'equal))
-        (entries (keyfreq--read-file-entries (keyfreq--key-file))))
-    (when entries
-      (maphash (lambda (key count)
-                 (when (keyfreq--key-entry-p key)
-                   (let* ((pair (list (nth 0 key) (nth 1 key)))
-                          (cell (gethash pair table)))
-                     (puthash pair (cons (cons (nth 2 key) count) cell) table))))
-               entries))
+  "Return a table mapping (MODE COMMAND) to an alist of (KEYS . COUNT).
+
+Both halves are included: the compacted `<keyfreq-file>.keys' snapshot
+and the presses still waiting in `keyfreq-key-table' for the next
+compaction.  Reading the snapshot alone hides everything typed since
+the last compaction, which is most of what the graph is asked to show."
+  (let ((table (make-hash-table :test 'equal)))
+    (maphash
+     (lambda (key count)
+       (when (keyfreq--key-entry-p key)
+         (let* ((pair (list (nth 0 key) (nth 1 key)))
+                (cell (gethash pair table)))
+           (puthash pair (cons (cons (nth 2 key) count) cell) table))))
+     (keyfreq--key-table-entries))
     table))
 
 (defun keyfreq--key-table-entries ()
@@ -2095,6 +2112,96 @@ default keeps a third of the width for it."
                         (funcall shortcut command))))))
   (insert "</tbody>\n</table>\n"))
 
+;;; Typed characters
+
+(defun keyfreq--html-character-p (key)
+  "Non-nil when KEY names a character that a self-insert command typed.
+
+Keys are stored as `key-description' strings: the space bar arrives as
+\"SPC\", a character key arrives as the character itself.  Control
+characters and named keys (\"RET\", \"C-n\") are not characters."
+  (or (equal key "SPC")
+      (and (stringp key)
+           (= (length key) 1)
+           (>= (aref key 0) 32))))
+
+(defun keyfreq--html-character-label (key)
+  "Return KEY as it is printed in the typed-character table.
+A space has no visible glyph, so it is shown as the open-box symbol."
+  (if (equal key "SPC") "␣" key))
+
+(defun keyfreq--html-character-totals (recorded)
+  "Count the characters typed by self-insert commands in RECORDED.
+
+RECORDED is the alist returned by `keyfreq--recorded-keys'.  Return a
+cons of the grand total and a hash table mapping the printed character
+to its press count, summed over all major modes."
+  (let ((totals (make-hash-table :test 'equal))
+        (total 0))
+    (maphash
+     (lambda (pair alist)
+       (when (keyfreq--self-insert-command-p (nth 1 pair))
+         (dolist (entry alist)
+           (when (keyfreq--html-character-p (car entry))
+             (let ((label (keyfreq--html-character-label (car entry))))
+               (puthash label (+ (gethash label totals 0) (cdr entry))
+                        totals)
+               (setq total (+ total (cdr entry))))))))
+     recorded)
+    (cons total totals)))
+
+(defun keyfreq--html-character-rows (totals)
+  "Return the typed characters in TOTALS as rows sorted by press count.
+Each row is (COUNT . LABEL); ties fall back to the character's name so
+the order is stable from one report to the next."
+  (let (rows)
+    (maphash (lambda (label count) (push (cons count label) rows)) totals)
+    (sort rows (lambda (a b)
+                 (if (= (car a) (car b))
+                     (string< (cdr a) (cdr b))
+                   (> (car a) (car b)))))))
+
+(defun keyfreq--html-insert-characters (recorded)
+  "Insert the table of characters typed by self-insert commands.
+RECORDED is the alist returned by `keyfreq--recorded-keys'.  Every
+distinct character gets one row, whatever mode typed it, so the table
+answers which characters really get typed rather than which command
+ran.  JavaScript rebuilds it for the chosen period and the Exclude
+list."
+  (let* ((cell (keyfreq--html-character-totals recorded))
+         (total (car cell))
+         (rows (keyfreq--html-character-rows (cdr cell))))
+    (insert "<section id=\"char-card\">\n")
+    (insert "<h2>Typed characters</h2>\n")
+    (insert "<p class=\"hint\">Characters typed through a self-insert command, "
+            "counted across all major modes, most typed first; % is the share "
+            "of the characters in this table.  "
+            "Click <b>Character</b> to sort A-to-Z and click it again to "
+            "reverse; Times and % sort the same way.  The table follows the "
+            "Period menu above and the Exclude list.</p>\n")
+    (if (null rows)
+        (insert "<p class=\"empty\" id=\"char-empty\">no self-insert command "
+                "has recorded a character yet</p>\n")
+      (insert "<table id=\"char-table\" class=\"char-table\">\n")
+      (insert "<colgroup><col style=\"width:12%\"><col style=\"width:10%\">"
+              "<col></colgroup>\n")
+      (insert "<thead><tr>"
+              "<th scope=\"col\" aria-sort=\"descending\">"
+              "<button type=\"button\" class=\"sort\" data-sort=\"count\">Times</button></th>"
+              "<th scope=\"col\">"
+              "<button type=\"button\" class=\"sort\" data-sort=\"percent\">%</button></th>"
+              "<th scope=\"col\">"
+              "<button type=\"button\" class=\"sort\" data-sort=\"command\">Character</button></th>"
+              "</tr></thead>\n<tbody>\n")
+      (dolist (row rows)
+        (insert (format "<tr><td data-count=\"%d\">%s</td><td>%.2f%%</td><td>%s</td></tr>\n"
+                        (car row)
+                        (keyfreq--html-number (car row))
+                        (if (zerop total) 0 (/ (* 1e2 (car row)) total))
+                        (keyfreq--html-escape (cdr row)))))
+      (insert "</tbody>\n</table>\n"))
+    (insert "</section>\n")))
+
 (defun keyfreq--html-insert-card (modes periods)
   "Insert the interactive heat map card.
 
@@ -2133,6 +2240,7 @@ it shows."
   (insert "<span class=\"filter-status\" id=\"filter-status\" "
           "aria-live=\"polite\"></span>\n")
   (insert "</div>\n")
+  (insert (keyfreq--html-exclude-panel))
   ;; The status line owns its own row and a fixed height: focusing a key
   ;; makes the text longer, and a shared row would reflow the controls.
   (insert "<div class=\"status\">\n")
@@ -2156,6 +2264,141 @@ it shows."
           "once, on its first real binding, resolved in that mode's own "
           "keymap.</p>\n")
   (insert "</section>\n"))
+
+;;; Unbound graph ------------------------------------------------------
+
+(defun keyfreq--html-graph-char-p (text)
+  "Non-nil when TEXT is a single typed non-ASCII character."
+  (and text
+       (= (length text) 1)
+       (>= (aref text 0) #x80)))
+
+(defun keyfreq--html-graph-order (a b)
+  "Return non-nil when node A ranks before node B.
+
+Every node is drawn, so this only decides draw order: commands that
+typed characters come before unbound ones, keeping the
+mode-command-character chain readable."
+  (cond
+   ((and (nth 4 a) (not (nth 4 b))) t)
+   ((and (nth 4 b) (not (nth 4 a))) nil)
+   ((= (nth 1 a) (nth 1 b)) (string< (nth 0 a) (nth 0 b)))
+   (t (> (nth 1 a) (nth 1 b)))))
+
+(defun keyfreq--html-graph-groups (table modes recorded per-mode)
+  "Return the graph nodes, grouped by major mode."
+  (let (groups
+        (global-bound (make-hash-table :test 'eq)))
+    (dolist (mode-cell modes)
+      (let* ((mode (car mode-cell))
+             (total (cdr mode-cell))
+             (shortcuts (gethash mode per-mode))
+             (nodes nil))
+        (maphash
+         (lambda (key count)
+           (when (eq (car key) mode)
+             (let* ((command (cdr key))
+                    (cell (gethash (list mode command) recorded))
+                    (chars nil))
+               (dolist (pair cell)
+                 (when (keyfreq--html-graph-char-p (car pair))
+                   (push pair chars)))
+               (when chars
+                 ;; A character is typed by a command, so it hangs off that
+                 ;; command rather than off the mode: mode, command and
+                 ;; character form one chain.
+                 (dolist (pair chars)
+                   (push (list (car pair) (cdr pair) 'char
+                               (symbol-name command))
+                         nodes))
+                 (push (list (symbol-name command) count 'command nil t) nodes))
+               (unless chars
+                 (let* ((text (and shortcuts
+                                  (gethash command shortcuts)))
+                        (global (gethash command global-bound 'none)))
+                   ;; A command bound anywhere has a key of its own, so only
+                   ;; one that no keymap reaches belongs to the graph.
+                   (when (eq global 'none)
+                     (setq global (keyfreq--where-is-string command nil))
+                     (puthash command global global-bound))
+                   (when (and (not (eq command 'undefined))
+                              (or (null text) (string-empty-p text))
+                              (stringp global)
+                              (string-empty-p global))
+                     (push (list (symbol-name command) count 'command nil)
+                           nodes)))))))
+         table)
+        (when nodes
+          (push (list mode total (sort nodes #'keyfreq--html-graph-order))
+                groups))))
+    (nreverse groups)))
+
+(defun keyfreq--html-graph-rows (groups)
+  "Insert one tab-separated record per mode and per node.
+
+The records are read by `script.js', which turns them into the
+node/link lists it simulates.  A tab-separated island keeps the writer
+free of nested JSON builders, and no label can contain a tab."
+  (dolist (group groups)
+    (insert (format "M\t%s\t%d\t\n"
+                    (symbol-name (car group))
+                    (nth 1 group)))
+    (dolist (item (nth 2 group))
+      (insert (format "%s\t%s\t%d\t%s\t%s\n"
+                      (if (eq (nth 2 item) 'char) "C" "K")
+                      (symbol-name (car group))
+                      (nth 1 item)
+                      (keyfreq--html-graph-clean (nth 0 item))
+                      (or (nth 3 item) ""))))))
+
+(defun keyfreq--html-graph-clean (label)
+  "Return LABEL without characters that would break a record."
+  (string-replace "\t" " " (string-replace "\n" " " label)))
+
+(defun keyfreq--html-insert-graph (table modes recorded per-mode)
+  "Insert the interactive relationship graph card."
+  (let ((groups (keyfreq--html-graph-groups table modes recorded per-mode)))
+    (insert "<section class=\"card\" id=\"unbound-card\">\n")
+    (insert "<h2 class=\"card-title\">Beyond the keyboard</h2>\n")
+    (insert "<p class=\"hint\">Typed characters and commands with no key binding, drawn as three rings: modes inside, the commands they ran in the middle, the characters those commands typed outside. The Period menu above narrows this graph to the same window. Drag a node and the layout flows back, scroll to zoom, hover for the exact count; names appear as you zoom in, double-click the background to re-settle.</p>\n")
+    (if (null groups)
+        (insert "<p class=\"empty\" id=\"unbound-empty\">no typed characters and no command without a key binding</p>\n")
+      (insert "<div class=\"graph-wrap\">\n")
+      (insert "<canvas id=\"unbound-graph\" class=\"graph-canvas\" role=\"img\" aria-label=\"Relationship graph of typed characters and commands without a key binding, grouped by major mode\"></canvas>\n")
+      (insert "<div class=\"graph-tip\" id=\"graph-tip\" hidden></div>\n")
+      (insert "</div>\n")
+      (insert "<p class=\"graph-legend\"><span class=\"legend-mode\">mode</span><span class=\"legend-char\">typed character</span><span class=\"legend-command\">unbound command</span></p>\n")
+      (insert "<p class=\"empty\" id=\"graph-period-empty\" hidden>no typed characters and no command without a key binding in this period</p>\n")
+      (insert "<script type=\"text/plain\" id=\"graph-data\">\n")
+      (keyfreq--html-graph-rows groups)
+      (insert "</script>\n")
+      (insert "<p class=\"empty\" id=\"graph-fallback\" hidden>The browser could not draw the graph; the counts are in the tables below.</p>\n"))
+    (insert "</section>\n")))
+
+(defun keyfreq--html-exclude-panel ()
+  "Return the collapsible exclusion checklist of the heat map card.
+
+The list itself is not written here: `script.js' builds it from the
+report's own tables, so the file stays small and every count in the
+checklist is the same number the table below the map shows.  What is
+written here is only the shell the script fills in."
+  (concat
+   "<details class=\"exclude-panel\" id=\"exclude-panel\">\n"
+   "<summary>Exclude commands"
+   "<span class=\"exclude-summary\" id=\"exclude-summary\">none</span>"
+   "</summary>\n"
+   "<div class=\"exclude-tools\">\n"
+   "<input type=\"search\" id=\"exclude-filter\" "
+   "placeholder=\"find a command\" autocomplete=\"off\" "
+   "aria-label=\"Find a command to exclude\">\n"
+   "<button type=\"button\" id=\"exclude-clear\">Clear all</button>\n"
+   "</div>\n"
+   "<div class=\"exclude-list\" id=\"exclude-list\" role=\"group\" "
+   "aria-label=\"Commands to exclude\"></div>\n"
+   "<p class=\"hint\">Ticked commands leave the heat map, the tables and "
+   "the counters above; the counts shown here are all-time.  A reload "
+   "clears the ticks.</p>\n"
+   "</details>\n"))
 
 (defun keyfreq-html (filename &optional confirm)
   "Save a plain HTML report of the statistics as FILENAME.
@@ -2250,6 +2493,7 @@ Interactively, use a prefix argument to choose FILENAME."
                           (keyfreq--html-number total)
                           (format-time-string "%Y-%m-%d %H:%M")))
           (keyfreq--html-insert-card modes (car payload))
+          (keyfreq--html-insert-graph table modes recorded per-mode)
           (insert "<section id=\"anchor-all-modes\" data-mode=\"all\">\n")
           (insert "<h2 id=\"anchor-all\">All major modes</h2>\n")
           (insert (funcall cell
@@ -2274,6 +2518,7 @@ Interactively, use a prefix argument to choose FILENAME."
                                  (keyfreq--html-keys-attr
                                   (gethash (list mode command) recorded)))))
               (insert "</section>\n")))
+          (keyfreq--html-insert-characters recorded)
           (insert "</main>\n")
           (when (> (length (car payload)) 1)
             ;; escape < > & so the payload can never close the script tag

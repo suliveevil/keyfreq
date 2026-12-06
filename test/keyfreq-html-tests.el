@@ -618,3 +618,150 @@
   (cl-letf (((symbol-function 'where-is-internal)
              (lambda (&rest _) '(menu-bar))))
     (should (equal "" (keyfreq--where-is-string 'next-line nil)))))
+
+;;; The graph is drawn by script.js from a tab-separated data island, so
+;;; the tests check what the writer emits, not a finished layout.
+
+(ert-deftest keyfreq-html-graph-rows-carry-counts ()
+  "one record per mode and per node"
+  (with-temp-buffer
+    (keyfreq--html-graph-rows
+     '((org-mode 40 (("中" 3 char "self-insert-command")
+                     ("foo" 5 command nil))
+        1)))
+    (should (equal (concat "M\torg-mode\t40\t\n"
+                           "C\torg-mode\t3\t中\tself-insert-command\n"
+                           "K\torg-mode\t5\tfoo\t\n")
+                   (buffer-string)))))
+
+(ert-deftest keyfreq-html-graph-shows-chars-and-unbound-commands ()
+  "typed characters and unbound commands hang off their major mode"
+  (let*
+      ((log
+        (kfh-fixture
+         '(((org-mode . self-insert-command) . 4)
+           ((org-mode . keyfreq-unbound-example) . 5)
+           ((org-mode . next-line) . 9))))
+       (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+       (out (expand-file-name "graph.html" kfh-tmp)))
+    (with-temp-file keyfreq-key-file
+      (insert "(((org-mode self-insert-command \"中\") . 3)\n"
+              " ((org-mode self-insert-command \"文\") . 1))"))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should (string-match-p "id=\"unbound-card\"" html))
+      (should (> (string-match-p "id=\"unbound-card\"" html)
+                 (string-match-p "id=\"heatmap-card\"" html)))
+      ;; the canvas the force layout draws on, with a tooltip and a data island
+      (should (string-match-p "<canvas[^>]*id=\"unbound-graph\"" html))
+      (should (string-match-p "<canvas[^>]*role=\"img\"" html))
+      (should (string-match-p "id=\"graph-tip\"" html))
+      (should (string-match-p "id=\"graph-data\"" html))
+      ;; the card can be narrowed to a period; the note shows when that
+      ;; period has nothing beyond the keyboard
+      (should (string-match-p "id=\"graph-period-empty\" hidden" html))
+      ;; a typed character is its own node, carrying its presses
+      (should (string-match-p "^C\torg-mode\t3\t中\tself-insert-command$" html))
+      (should (string-match-p "^C\torg-mode\t1\t文\tself-insert-command$" html))
+      ;; a command with no key binding is a node too
+      (should (string-match-p "^K\torg-mode\t5\tkeyfreq-unbound-example\t$" html))
+      ;; the command that typed them carries the characters
+      (should (string-match-p "^K\torg-mode\t4\tself-insert-command\t$" html))
+      ;; the mode itself is the hub the nodes hang off
+      (should (string-match-p "^M\torg-mode\t" html))
+      ;; a bound command belongs to the heat map, not the graph
+      (should-not (string-match-p "^K\torg-mode\t[0-9]+\tnext-line$" html))
+      ;; no server-side layout survives in the page
+      (should-not (string-match-p "class=\"graph-svg\"" html)))
+    (delete-file log) (delete-file keyfreq-key-file) (delete-file out)))
+
+(ert-deftest keyfreq-html-graph-empty-state ()
+  "with nothing outside the keyboard the card says so"
+  (let*
+      ((log (kfh-fixture '(((org-mode . next-line) . 9))))
+       (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+       (out (expand-file-name "graph-empty.html" kfh-tmp)))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should (string-match-p "id=\"unbound-card\"" html))
+      (should (string-match-p "id=\"unbound-empty\"" html))
+      (should-not (string-match-p "id=\"unbound-graph\"" html)))
+    (delete-file log) (delete-file out)))
+
+(ert-deftest keyfreq-html-graph-reads-presses-not-yet-compacted ()
+  "characters typed since the last compaction are still drawn"
+  (let* ((log (kfh-fixture '(((org-mode . self-insert-command) . 3))))
+         (keyfreq-file log)
+         (keyfreq-key-file (concat log ".keys"))
+         (keyfreq-key-table (make-hash-table :test 'equal))
+         (out (expand-file-name "graph-journal.html" kfh-tmp)))
+    ;; the snapshot was compacted long ago; this press lives only in memory
+    (puthash '(org-mode self-insert-command "测") 2 keyfreq-key-table)
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should (string-match-p "^C\torg-mode\t2\t测\tself-insert-command$" html)))
+    (delete-file log) (delete-file out)))
+
+(ert-deftest keyfreq-html-graph-keeps-characters-under-command-load ()
+  "the graph has no cap: every character and unbound command is drawn"
+  (let* ((entries '(((org-mode . self-insert-command) . 2)))
+         (i 0)
+         (log nil) (keyfreq-key-file nil) (out (expand-file-name "graph-heavy.html" kfh-tmp)))
+    (dotimes (_ 20)
+      (setq i (1+ i))
+      (push (cons (cons 'org-mode (intern (format "kfh-unbound-%d" i))) 100)
+            entries))
+    (setq log (kfh-fixture entries)
+          keyfreq-file log
+          keyfreq-key-file (concat log ".keys"))
+    (with-temp-file keyfreq-key-file
+      (insert "(((org-mode self-insert-command \"中\") . 2))"))
+    (keyfreq-html-v2 out nil)
+    (let ((html (kfh-slurp out)))
+      (should (string-match-p "^C\torg-mode\t2\t中\tself-insert-command$" html))
+      ;; no truncation notice: nothing is dropped
+      (should-not (string-match-p "Only the busiest" html))
+      (should-not (string-match-p "quieter .* not drawn" html))
+      (dotimes (n 20)
+        (should (string-match-p
+                 (format "^K\torg-mode\t100\tkfh-unbound-%d\t$" (1+ n))
+                 html))))
+    (delete-file log) (delete-file keyfreq-key-file) (delete-file out)))
+
+(ert-deftest keyfreq-html-character-table-sums-self-insert-characters ()
+  "one row per character typed by a self-insert command, named keys excluded"
+  (let* ((log (kfh-fixture '(((org-mode . self-insert-command) . 10)
+                             ((org-mode . org-self-insert-command) . 2)
+                             ((org-mode . next-line) . 5))))
+         (keyfreq-file log) (keyfreq-key-file (concat log ".keys"))
+         (out (expand-file-name "chars.html" kfh-tmp)))
+    (with-temp-file keyfreq-key-file
+      (insert "(((org-mode self-insert-command \"中\") . 3)\n"
+              " ((org-mode self-insert-command \"a\") . 2)\n"
+              " ((org-mode self-insert-command \"SPC\") . 4)\n"
+              " ((org-mode org-self-insert-command \"文\") . 1)\n"
+              " ((org-mode next-line \"C-n\") . 5))"))
+    (keyfreq-html-v2 out nil)
+    (let* ((html (kfh-slurp out))
+           (start (string-match-p "id=\"char-card\"" html))
+           (end (string-match-p "</section>" html start))
+           (section (substring html start end)))
+      ;; the table sits below the mode tables
+      (should (> start (string-match-p "id=\"anchor-all-modes\"" html)))
+      (should (string-match-p "id=\"char-table\"" section))
+      ;; the count lives in the first column, so `sortValue' can find it
+      (should (string-match-p "<td data-count=\"4\">4</td><td>40.00%</td><td>␣</td>" section))
+      (should (string-match-p "<td data-count=\"3\">3</td><td>30.00%</td><td>中</td>" section))
+      (should (string-match-p "<td data-count=\"2\">2</td><td>20.00%</td><td>a</td>" section))
+      (should (string-match-p "<td data-count=\"1\">1</td><td>10.00%</td><td>文</td>" section))
+      ;; rows are written most typed first
+      (should (< (string-match-p "40.00%" section)
+                 (string-match-p "30.00%" section)))
+      ;; named keys are not characters: C-n stays a shortcut
+      (should-not (string-match-p "C-n" section))
+      ;; a remapped self-insert command is included, and the space bar has
+      ;; a visible label instead of SPC
+      (should-not (string-match-p "SPC" section))
+      (should (string-match-p "data-sort=\"command\">Character" section))
+      (should (string-match-p "aria-sort=\"descending\"" section)))
+    (delete-file log) (delete-file keyfreq-key-file) (delete-file out)))
