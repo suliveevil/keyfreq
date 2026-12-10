@@ -148,9 +148,11 @@ command runs for those keys they are counted under the pseudo command
 
 ;;;###autoload
 (define-minor-mode keyfreq-mode
-  "Keyfreq mode records number of times each command was
-called making it possible to access usage statistics through
-various keyfreq-* functions."
+  "Toggle recording of how often each command runs.
+
+While the mode is on, every command call is counted per major mode, which
+is what makes the usage statistics behind the keyfreq-* functions
+available."
   :global t
   :init-value nil
   :lighter nil
@@ -185,9 +187,9 @@ various keyfreq-* functions."
   :type 'string)
 
 (defcustom keyfreq-file "~/.emacs.keyfreq"
-  "File `keyfreq-table' is saved to/loaded from by
-`keyfreq-table-save' and `keyfreq-table-load' functions
-by default."
+  "File that `keyfreq-table' is saved to and loaded from.
+
+`keyfreq-table-save' and `keyfreq-table-load' use it by default."
   :group 'keyfreq
   :type 'file)
 
@@ -219,8 +221,10 @@ re-encoded behind the user's back."
                  coding-system))
 
 (defvar keyfreq-table (make-hash-table :test 'equal :size 128)
-  "Hash table storing number of times each command was called in each major mode
-since the last time the frequencies were saved in `keyfreq-file'.")
+  "Hash table of command call counts keyed by (MODE . COMMAND).
+
+It holds the number of times each command was called in each major mode
+since the frequencies were last saved in `keyfreq-file'.")
 
 (defvar keyfreq-excluded-commands '()
   "List of commands excluded by keyfreq.")
@@ -253,8 +257,10 @@ looks exactly like the mode being broken."
   keyfreq--excluded-filter)
 
 (defun keyfreq-match-p (cmd)
-  "Return t if CMD is in `keyfreq-excluded-commands'
-or matches `keyfreq-excluded-regexp'."
+  "Return non-nil when CMD is excluded from counting.
+
+CMD is excluded when it is a member of `keyfreq-excluded-commands' or
+matches `keyfreq-excluded-regexp'."
   ;; HACK Inspire by `consult--regexp-filter'.  The empty-regexp case is
   ;; the common one and runs on every keystroke, so skip the cache lookup.
   (or (memq cmd keyfreq-excluded-commands)
@@ -440,7 +446,9 @@ table counts how many characters each invocation actually inserted.")
   (gethash (cons mode command) keyfreq-char-table 0))
 
 (defun keyfreq-char-list (&optional reverse limit)
-  "Like `keyfreq-list', but sum inserted characters instead of calls."
+  "Like `keyfreq-list', but sum inserted characters instead of calls.
+
+REVERSE and LIMIT mean what they mean in `keyfreq-list'."
   ;; The dense rows hold the characters typed since the last flush, and
   ;; `keyfreq-list' only flushes the counter table, so a report read here
   ;; would otherwise lag behind by a whole save interval.
@@ -886,10 +894,10 @@ COUNTER as value."
 
 
 (defun keyfreq-filter-major-mode (table mode)
-  "Leave the frequencies of the specified major MODE.
-Return a hash table where each entry has COMMAND as key and
-COUNTER as value."
+  "Return TABLE with only the entries of major MODE.
 
+The result maps each COMMAND of MODE to its counter, so a caller can
+read one mode as if it were the whole table."
   (let ((new-table (make-hash-table :test 'equal :size 128)))
     (maphash (lambda (k v)
                (when (eq (car k) mode)
@@ -899,8 +907,10 @@ COUNTER as value."
 
 
 (defun keyfreq-used-major-modes (table)
-  "Return a list with the used major modes (major modes
-contained in the TABLE)."
+  "Return the major modes that appear in TABLE.
+
+TABLE maps (MODE . COMMAND) to a count; the modes are returned in the
+order they were first seen."
   (let ((seen (make-hash-table :test 'eq))
         (modes nil))
     (maphash (lambda (k _v)
@@ -912,15 +922,14 @@ contained in the TABLE)."
 
 
 (defun keyfreq-list (table &optional reverse limit)
-  "Return a cons which car is sum of times any command was used
-and cdr is a list of (command . count) pairs.
+  "Return the totals of TABLE as (TOTAL . ((COMMAND . COUNT) ...)).
 
-If REVERSE is nil, sort it starting from the most used command;
-if it is `no-sort' the list is not sorted; if it is non-nil and
-not `no-sort', sort it from the least used commands.  If LIMIT is
-a positive number, only commands which were used more then LIMIT
-times will be added.  If it is a negative number, only commands
-which were used less then -LIMIT times will be added."
+TOTAL is the sum of every counter in TABLE.  If REVERSE is nil, sort the
+pairs starting from the most used command; if it is `no-sort' the list is
+not sorted; if it is non-nil and not `no-sort', sort it from the least
+used commands.  If LIMIT is a positive number, only commands which were
+used more than LIMIT times are added.  If it is a negative number, only
+commands which were used less than -LIMIT times are added."
 
   (when (eq table keyfreq-table)
     (keyfreq--fast-flush))
@@ -1007,7 +1016,7 @@ keymap'."
 
 Major modes bind most of their commands in their own keymap rather than
 in `global-map'; resolving against `global-map' alone silently drops them
-(for `org-mode' that was 42% of all key presses), so the report resolves
+-- for `org-mode' that was 42% of all key presses -- so the report resolves
 each command in its mode's keymap and falls back to `global-map' when the
 mode has none."
   (let ((symbol (intern (concat (symbol-name mode) "-map"))))
@@ -1152,7 +1161,7 @@ empty table.  Compaction needs this: it deletes the files it has read."
       table)))
 
 (defun keyfreq--read-staged (file)
-  "Return the entries of a staged archive, keeping a copy when it is broken.
+  "Return the entries of the staged archive FILE, copying it when broken.
 
 Compaction gives up on the whole run when this signals, so the staged
 files survive; the copy exists for the case where somebody empties the
@@ -1169,9 +1178,9 @@ staging directory by hand afterwards."
   "Return a report snapshot for PERIOD.
 
 COUNT maps (MODE . COMMAND) to a number of invocations and KEYS maps
-(MODE COMMAND KEYS) to a number of presses.  Both belong to the same
-period, so the heat map never has to borrow the key split of another
-one.  Either table may be nil; the accessors then return an empty one."
+each typed key to a number of presses.  Both belong to the same period,
+so the heat map never has to borrow the key split of another one.
+Either table may be nil; the accessors then return an empty one."
   (cons period (list :count (or count (make-hash-table :test 'equal))
                      :keys (or keys (make-hash-table :test 'equal)))))
 
@@ -1242,7 +1251,11 @@ split."
           (nreverse key-names) (nreverse key-rows))))
 
 (defun keyfreq--json-history (periods names rows key-names key-rows)
-  "Return `keyfreq--json-history-1' with HTML-significant characters escaped."
+  "Return `keyfreq--json-history-1' for PERIODS with markup characters escaped.
+
+NAMES, ROWS, KEY-NAMES and KEY-ROWS are passed through unchanged; only
+the angle brackets and ampersands that would end the script element are
+rewritten as \\u escapes."
   (let ((json (keyfreq--json-history-1 periods names rows key-names key-rows)))
     (setq json (replace-regexp-in-string "<" "\\u003c" json t t))
     (setq json (replace-regexp-in-string ">" "\\u003e" json t t))
@@ -1259,12 +1272,12 @@ loading json.el, and it is the one path Emacs 27 and later take."
     (json-encode-string string)))
 
 (defun keyfreq--json-history-1 (periods names rows key-names key-rows)
-  "Serialise the history as a JSON object.
+  "Serialise the history of PERIODS as a JSON object.
 
-Angle brackets and ampersands are escaped as \\u escapes so that the
-payload can be embedded in a script element safely.  KEY-ROWS is the
-per-period record of the keys that were actually pressed; it is emitted
-alongside ROWS so a period view can draw its own key split."
+NAMES and ROWS hold the command counts; KEY-NAMES and KEY-ROWS hold the
+per-period record of the keys that were actually pressed.  Angle brackets
+and ampersands are escaped as \\u escapes so that the payload can be
+embedded in a script element safely."
   (concat
    "{\"periods\":["
    (mapconcat #'keyfreq--json-quoted periods ",")
@@ -1809,11 +1822,12 @@ never offered on their own: a month is part of the year it falls in."
       years)))
 
 (defun keyfreq--report-snapshots (file)
-  "Return report snapshots in menu order: all time, the ranges, then the years.
+  "Return the report snapshots of FILE in menu order.
 
-The menu walks forward from the widest window to the narrowest and then
-back into history: `All time`, `Today`, `Last 7 days`, `Last 30 days`,
-this year, and the older ones newest first.
+The order is all time, the ranges, then the years: the menu walks
+forward from the widest window to the narrowest and then back into
+history: `All time`, `Today`, `Last 7 days`, `Last 30 days`, this year,
+and the older ones newest first.
 
 Every snapshot carries both halves of its period: the command counts and
 the keys that were actually pressed during it."
@@ -1896,7 +1910,7 @@ USED is a hash table of ids already handed out; it is updated."
     (unless (file-exists-p file)
       (setq file (and lib (expand-file-name name (file-name-directory lib)))))
     (unless (and file (file-exists-p file))
-      (error "keyfreq: cannot find %s; customize `keyfreq-folder'" name))
+      (error "Keyfreq: cannot find %s; customize `keyfreq-folder'" name))
     file))
 
 (defun keyfreq--html-insert-asset (name)
@@ -1984,6 +1998,84 @@ ranges bound to `undefined'); those are not valid HTML text and cannot
 be encoded as UTF-8."
   (replace-regexp-in-string "[^[:print:]]" "?" string))
 
+(defvar keyfreq--keymap-index-cache nil
+  "When non-nil, a hash of keymap to (COMMAND . SEQUENCES).
+
+`where-is-internal' scans a whole keymap for one command, so resolving
+every command of every mode in a report used to walk the same keymap
+hundreds of times.  Building the reverse index once per keymap turns
+that into one pass, but it must not outlive the report: the user can
+rebind a key between two reports, so callers bind this to a fresh hash
+for the duration of one rendering and leave it nil otherwise.")
+
+(defun keyfreq--real-event-p (event)
+  "Non-nil when EVENT names something a person can press.
+
+macOS reports AppKit actions such as `ns-new-frame' as events; they are
+not keystrokes, and `where-is-internal' leaves them out, so the reverse
+index has to skip them too or the Shortcut column would disagree with
+`C-h w'."
+  (not (and (symbolp event)
+            (string-prefix-p "ns-" (symbol-name event)))))
+
+(defun keyfreq--keymap-index (keymap)
+  "Return a hash of COMMAND to key sequences bound in KEYMAP itself.
+
+Only KEYMAP is scanned; parents are added by `keyfreq--keymap-chain'."
+  (or (and keyfreq--keymap-index-cache
+           (gethash keymap keyfreq--keymap-index-cache))
+      (let ((raw (make-hash-table :test 'eq))
+            (table (make-hash-table :test 'eq)))
+        (dolist (entry (accessible-keymaps keymap))
+          (let ((prefix (car entry)))
+            (map-keymap
+             (lambda (event binding)
+               (when (and (symbolp binding)
+                          (not (eq binding 'undefined))
+                          (not (eq event 'remap))
+                          (keyfreq--real-event-p event))
+                 (push (vconcat prefix (vector event))
+                       (gethash binding raw))))
+             (cdr entry))))
+        (maphash (lambda (command sequences)
+                   (puthash command (nreverse sequences) table))
+                 raw)
+        (when keyfreq--keymap-index-cache
+          (puthash keymap table keyfreq--keymap-index-cache))
+        table)))
+
+(defun keyfreq--keymap-chain (keymap)
+  "Return KEYMAP, its parents and `global-map', without repeats.
+
+This is the order `where-is-internal' reports bindings in: the map
+itself first, then the keymaps it inherits from.  `global-map' is not
+always a parent, but `where-is-internal' still searches it."
+  (let ((chain nil)
+        (map keymap))
+    (while (and map (not (memq map chain)))
+      (setq chain (append chain (list map)))
+      (setq map (and (keymapp map) (keymap-parent map))))
+    (unless (memq global-map chain)
+      (setq chain (append chain (list global-map))))
+    chain))
+
+(defun keyfreq--where-is-sequences (command keymap)
+  "Return the key sequences that run COMMAND under KEYMAP.
+
+KEYMAP nil means `global-map'.  A list of keymaps is handed to
+`where-is-internal' unchanged, because a list means \"only these maps\"
+to it, with no parents and no global fallback."
+  (if (and keymap (not (keymapp keymap)))
+      (where-is-internal command keymap)
+    (let ((out nil)
+          (seen (make-hash-table :test 'equal)))
+      (dolist (map (keyfreq--keymap-chain (or keymap global-map)))
+        (dolist (sequence (gethash command (keyfreq--keymap-index map)))
+          (unless (gethash sequence seen)
+            (puthash sequence t seen)
+            (push sequence out))))
+      (nreverse out))))
+
 (defun keyfreq--where-is-string (command keymaps)
   "Return COMMAND's keys resolved in KEYMAPS, HTML-escaped.
 
@@ -1995,7 +2087,7 @@ are left out; the result is always valid UTF-8 text."
       "(unbound key)"
     (keyfreq--html-escape
      (let ((texts nil))
-       (dolist (sequence (where-is-internal command (or keymaps (list global-map))))
+       (dolist (sequence (keyfreq--where-is-sequences command keymaps))
          (let ((text (keyfreq--describe-keys sequence)))
            (when (and text
                       (not (keyfreq--pseudo-binding-p sequence))
@@ -2008,8 +2100,8 @@ are left out; the result is always valid UTF-8 text."
 (defun keyfreq--html-shortcut-index (table modes recorded)
   "Resolve every mode/command pair in TABLE to its keystrokes.
 
-MODES is the value of `keyfreq--html-modes'.  RECORDED maps
-(MODE COMMAND) to the keys actually pressed, which wins over resolving
+MODES is the value of `keyfreq--html-modes'.  RECORDED maps each
+mode/command pair to the keys actually pressed, which wins over resolving
 the command in the keymap.
 
 Return (PER-MODE . UNION)."
@@ -2061,12 +2153,12 @@ Return (PER-MODE . UNION)."
                                         &optional shortcut-density)
   "Insert an HTML table for LIST, a value returned by `keyfreq-list'.
 SHORTCUT is a function that maps a command to its already escaped
-keystroke description.  KEYS maps a command to a `data-keys' attribute
-carrying the exact per-key counts, or nil when they were not recorded.
-(The argument is not called KEYS, to avoid confusion with the recorded
-keys.)  SHORTCUT-DENSITY is the fraction of rows that have a shortcut:
-zero hides the fourth column, a sparse table narrows it, and the
-default keeps a third of the width for it."
+keystroke description.  KEY-ATTR is a function that maps a command to a
+`data-keys' attribute carrying the exact per-key counts, or nil when they
+were not recorded; it is not called KEYS, to avoid confusion with the
+recorded keys.  SHORTCUT-DENSITY is the fraction of rows that have a
+shortcut: zero hides the fourth column, a sparse table narrows it, and
+the default keeps a third of the width for it."
   (let* ((density (or shortcut-density 1.0))
          (mode (cond ((zerop density) 'none)
                      ((< density 0.25) 'sparse)
@@ -2119,7 +2211,7 @@ default keeps a third of the width for it."
 
 Keys are stored as `key-description' strings: the space bar arrives as
 \"SPC\", a character key arrives as the character itself.  Control
-characters and named keys (\"RET\", \"C-n\") are not characters."
+characters and named keys such as \"RET\" or \"TAB\" are not characters."
   (or (equal key "SPC")
       (and (stringp key)
            (= (length key) 1)
@@ -2286,55 +2378,67 @@ mode-command-character chain readable."
    (t (> (nth 1 a) (nth 1 b)))))
 
 (defun keyfreq--html-graph-groups (table modes recorded per-mode)
-  "Return the graph nodes, grouped by major mode."
+  "Return the graph nodes of TABLE, grouped by major mode.
+
+MODES is the value of `keyfreq--html-modes', READONLY ordering the
+groups by count.  RECORDED maps each mode/command pair to the keys that
+were actually pressed and PER-MODE maps a mode to a COMMAND hash of
+shortcut strings, both built by `keyfreq--html-shortcut-index'.  TABLE is
+walked once to bucket its entries by mode; the old shape ran a `maphash'
+over every entry once per mode, which is O(modes x entries) and spent
+more time skipping foreign keys than building nodes."
   (let (groups
-        (global-bound (make-hash-table :test 'eq)))
+        (global-bound (make-hash-table :test 'eq))
+        (by-mode (make-hash-table :test 'eq)))
+    (maphash (lambda (key count)
+               (when (consp key)
+                 (push (cons (cdr key) count)
+                       (gethash (car key) by-mode))))
+             table)
     (dolist (mode-cell modes)
       (let* ((mode (car mode-cell))
              (total (cdr mode-cell))
              (shortcuts (gethash mode per-mode))
              (nodes nil))
-        (maphash
-         (lambda (key count)
-           (when (eq (car key) mode)
-             (let* ((command (cdr key))
-                    (cell (gethash (list mode command) recorded))
-                    (chars nil))
-               (dolist (pair cell)
-                 (when (keyfreq--html-graph-char-p (car pair))
-                   (push pair chars)))
-               (when chars
-                 ;; A character is typed by a command, so it hangs off that
-                 ;; command rather than off the mode: mode, command and
-                 ;; character form one chain.
-                 (dolist (pair chars)
-                   (push (list (car pair) (cdr pair) 'char
-                               (symbol-name command))
-                         nodes))
-                 (push (list (symbol-name command) count 'command nil t) nodes))
-               (unless chars
-                 (let* ((text (and shortcuts
-                                  (gethash command shortcuts)))
-                        (global (gethash command global-bound 'none)))
-                   ;; A command bound anywhere has a key of its own, so only
-                   ;; one that no keymap reaches belongs to the graph.
-                   (when (eq global 'none)
-                     (setq global (keyfreq--where-is-string command nil))
-                     (puthash command global global-bound))
-                   (when (and (not (eq command 'undefined))
-                              (or (null text) (string-empty-p text))
-                              (stringp global)
-                              (string-empty-p global))
-                     (push (list (symbol-name command) count 'command nil)
-                           nodes)))))))
-         table)
+        (dolist (cell (gethash mode by-mode))
+          (let* ((command (car cell))
+                 (count (cdr cell))
+                 (recorded-cell (gethash (list mode command) recorded))
+                 (chars nil))
+            (dolist (pair recorded-cell)
+              (when (keyfreq--html-graph-char-p (car pair))
+                (push pair chars)))
+            (when chars
+              ;; A character is typed by a command, so it hangs off that
+              ;; command rather than off the mode: mode, command and
+              ;; character form one chain.
+              (dolist (pair chars)
+                (push (list (car pair) (cdr pair) 'char
+                            (symbol-name command))
+                      nodes))
+              (push (list (symbol-name command) count 'command nil t) nodes))
+            (unless chars
+              (let* ((text (and shortcuts
+                                (gethash command shortcuts)))
+                     (global (gethash command global-bound 'none)))
+                ;; A command bound anywhere has a key of its own, so only
+                ;; one that no keymap reaches belongs to the graph.
+                (when (eq global 'none)
+                  (setq global (keyfreq--where-is-string command nil))
+                  (puthash command global global-bound))
+                (when (and (not (eq command 'undefined))
+                           (or (null text) (string-empty-p text))
+                           (stringp global)
+                           (string-empty-p global))
+                  (push (list (symbol-name command) count 'command nil)
+                        nodes))))))
         (when nodes
           (push (list mode total (sort nodes #'keyfreq--html-graph-order))
                 groups))))
     (nreverse groups)))
 
 (defun keyfreq--html-graph-rows (groups)
-  "Insert one tab-separated record per mode and per node.
+  "Insert one tab-separated record per mode and per node of GROUPS.
 
 The records are read by `script.js', which turns them into the
 node/link lists it simulates.  A tab-separated island keeps the writer
@@ -2356,7 +2460,9 @@ free of nested JSON builders, and no label can contain a tab."
   (string-replace "\t" " " (string-replace "\n" " " label)))
 
 (defun keyfreq--html-insert-graph (table modes recorded per-mode)
-  "Insert the interactive relationship graph card."
+  "Insert the interactive relationship graph card for TABLE.
+
+MODES, RECORDED and PER-MODE are the shortcuts of `keyfreq--html-graph-groups'."
   (let ((groups (keyfreq--html-graph-groups table modes recorded per-mode)))
     (insert "<section class=\"card\" id=\"unbound-card\">\n")
     (insert "<h2 class=\"card-title\">Beyond the keyboard</h2>\n")
@@ -2403,6 +2509,7 @@ written here is only the shell the script fills in."
 (defun keyfreq-html (filename &optional confirm)
   "Save a plain HTML report of the statistics as FILENAME.
 
+When CONFIRM is non-nil and FILENAME exists, ask before overwriting it.
 Kept for compatibility; the interactive keyboard report is
 `keyfreq-html-v2', which this now shares its implementation with."
   (interactive
@@ -2416,7 +2523,9 @@ Kept for compatibility; the interactive keyboard report is
   (keyfreq-html-v2 filename nil))
 
 (defun keyfreq--html-table-cell (list shortcut key-attr)
-  "Render one table as a string, hiding the shortcut column when empty."
+  "Render LIST as a table string, hiding the shortcut column when empty.
+
+SHORTCUT and KEY-ATTR are the accessors of `keyfreq--html-insert-table'."
   (let ((with-shortcut 0)
         (rows 0))
     (dolist (entry (cdr list))
@@ -2438,8 +2547,9 @@ The report embeds `style.css' and `script.js', so it can be moved,
 mailed or committed as a single file.  A single canvas shows the heat
 map for the major mode picked in the Mode menu.
 
-FILENAME defaults to a fresh file in `temporary-file-directory' and
-the previously generated temporary report is removed.  When OPEN is
+FILENAME defaults to a fresh file in variable
+`temporary-file-directory', and the previously generated temporary
+report is removed.  When OPEN is
 non-nil the report is shown with `browse-url'.
 
 Interactively, use a prefix argument to choose FILENAME."
@@ -2448,6 +2558,10 @@ Interactively, use a prefix argument to choose FILENAME."
            (read-file-name "Write HTML report: " nil nil nil
                            "keyfreq-report.html"))
          t))
+  ;; One reverse index per keymap is shared by the shortcut column, the
+  ;; unbound graph and every table of this report.  It is dropped again
+  ;; when the report is done, so a later key rebinding is always seen.
+  (setq keyfreq--keymap-index-cache (make-hash-table :test 'eq))
   (keyfreq--fast-flush)
   (let ((table (copy-hash-table keyfreq-table)))
     (keyfreq-table-load table)
@@ -2538,6 +2652,7 @@ Interactively, use a prefix argument to choose FILENAME."
                  (file-exists-p keyfreq-html--last-temp-report))
         (ignore-errors (delete-file keyfreq-html--last-temp-report)))
       (setq keyfreq-html--last-temp-report (unless filename file))
+      (setq keyfreq--keymap-index-cache nil)
       (message "keyfreq: wrote %s" file)
       (when open (browse-url file))
       file)))
@@ -2612,7 +2727,9 @@ Lisp encoder is several times slower for no different output."
 
 
 (defun keyfreq-json (filename &optional confirm)
-  "Save a file (as FILENAME) with a JSON structure of the data."
+  "Save a JSON rendering of the data to FILENAME.
+
+When CONFIRM is non-nil and FILENAME exists, ask before overwriting it."
 
   (interactive
    (list (if buffer-file-name
@@ -2990,7 +3107,10 @@ unreadable, and the process that appended it reports its own failure."
       0)))
 
 (defun keyfreq--log-write-snapshot (table absorbed)
-  "Write TABLE to `keyfreq-file', naming the absorbed log in a header."
+  "Write TABLE to `keyfreq-file', naming ABSORBED in a header.
+
+ABSORBED is the log the snapshot just absorbed, or nil when the snapshot
+stands alone."
   (let ((content
          (with-temp-buffer
            (insert ";; keyfreq-absorbed: " (or absorbed "") "\n")
@@ -3242,9 +3362,11 @@ and must not be reported as the latter."
 
 
 (defun keyfreq-file-release-lock ()
-  ;; The file may already be gone: a stale-lock reclaim in another Emacs,
-  ;; or an earlier failure in this one, must not make the cleanup path
-  ;; signal from inside `unwind-protect'.
+  "Release the lock file when this process owns it.
+
+The file may already be gone: a stale-lock reclaim in another Emacs, or
+an earlier failure in this one, must not make the cleanup path signal
+from inside `unwind-protect'."
   (when (eq (keyfreq-file-owner) (emacs-pid))
     (ignore-errors (delete-file keyfreq-file-lock))))
 
@@ -3389,6 +3511,7 @@ further, so the caller falls back to a full rewrite instead."
 (defun keyfreq--write-file (contents file &optional coding)
   "Write CONTENTS to FILE atomically, preserving FILE's file modes.
 
+CODING, when non-nil, is the coding system used for the temporary file.
 When FILE is a symbolic link the target is replaced, not the link, so
 that a dotfile symlinked into a version-controlled directory keeps
 working after the first save."
@@ -3510,12 +3633,14 @@ failure here cannot lose a counter, so it only reports."
                       (error-message-string err))))))
 
 (defun keyfreq--archive-logged-deltas (pending keys)
-  "Write the archive views for deltas that already reached the log.
+  "Write the archive views for the deltas in PENDING and KEYS.
 
-The archive is additive, so the same delta must never be written twice:
-a failure parks it in `keyfreq--archive-pending' and the next save
-writes that leftover, not the whole in-memory table again.  Nothing here
-can lose a counter -- the log already holds them."
+PENDING is the leftover of an earlier archive write and KEYS the key
+counters of the same save.  The archive is additive, so the same delta
+must never be written twice: a failure parks it in
+`keyfreq--archive-pending' and the next save writes that leftover, not
+the whole in-memory table again.  Nothing here can lose a counter -- the
+log already holds them."
   (when keyfreq-daily-archive
     (dolist (job (list (list pending 'keyfreq--archive-pending
                               #'keyfreq--archive-day "counter")
@@ -3775,10 +3900,10 @@ backup that was created, if any."
 
 
 (defcustom keyfreq-autosave-timeout 600
-  "How often in seconds `keyfreq-table' should be saved
-when `keyfreq-autosave-mode' is enabled.  Setting this
-value will take effect only after (re)enabling
-`keyfreq-autosave-mode'."
+  "How often, in seconds, `keyfreq-table' should be saved.
+
+The timer belongs to `keyfreq-autosave-mode', so setting this value takes
+effect only after the mode is enabled again."
   :group 'keyfreq
   :type 'number)
 
@@ -3786,9 +3911,10 @@ value will take effect only after (re)enabling
 
 ;;;###autoload
 (define-minor-mode keyfreq-autosave-mode
-  "Keyfreq Autosave mode automatically saves
-`keyfreq-table' every `keyfreq-autosave-timeout' seconds
-and when emacs is killed."
+  "Toggle periodic saving of `keyfreq-table' in the background.
+
+While the mode is on, the table is saved every `keyfreq-autosave-timeout'
+seconds and once more when Emacs is killed."
   :global t
   :init-value nil
   :lighter nil

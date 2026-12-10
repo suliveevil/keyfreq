@@ -936,6 +936,129 @@ def mode_model(autosave_off_removes_hook=False, stale_keys=False):
 
 
 # --------------------------------------------------------------------------
+# Model F -- keymap reverse index (verify/tla/KeyfreqIndex.tla)
+# --------------------------------------------------------------------------
+
+IDX_MODES = ("m1", "m2")
+IDX_COMMANDS = ("c1",)
+IDX_KEYS = ("k1", "k2")
+UNBOUND = "unbound"
+
+
+def index_model(clear_at_start=True, clear_at_end=True):
+    """State: (local, glob, cached, snap, inReport).
+
+    `local' and `glob' are the keymaps; `snap' is what each cached index
+    recorded.  A served sequence is `snap' when the mode is cached and a
+    fresh walk of the maps otherwise.  `Abort' models an error thrown
+    mid-report, which skips the trailing clear.
+    """
+    empty_local = tuple(tuple(UNBOUND for _ in IDX_COMMANDS)
+                        for _ in IDX_MODES)
+    empty_glob = tuple(UNBOUND for _ in IDX_COMMANDS)
+    empty_snap = empty_local
+
+    def resolve(local, glob, i, j):
+        key = local[i][j]
+        return key if key != UNBOUND else glob[j]
+
+    def start(state):
+        local, glob, cached, snap, in_report = state
+        if in_report:
+            return []
+        new_cached = (tuple(False for _ in IDX_MODES)
+                      if clear_at_start else cached)
+        return [(local, glob, new_cached, snap, True)]
+
+    def build(i):
+        def action(state):
+            local, glob, cached, snap, in_report = state
+            if not in_report or cached[i]:
+                return []
+            new_cached = list(cached)
+            new_cached[i] = True
+            new_snap = list(snap)
+            new_snap[i] = tuple(resolve(local, glob, i, j)
+                                for j in range(len(IDX_COMMANDS)))
+            return [(local, glob, tuple(new_cached), tuple(new_snap),
+                     in_report)]
+        return action
+
+    def end(state):
+        local, glob, cached, snap, in_report = state
+        if not in_report:
+            return []
+        new_cached = (tuple(False for _ in IDX_MODES)
+                      if clear_at_end else cached)
+        return [(local, glob, new_cached, snap, False)]
+
+    def abort(state):
+        local, glob, cached, snap, in_report = state
+        if not in_report:
+            return []
+        return [(local, glob, cached, snap, False)]
+
+    def rebind(i, j, k):
+        def action(state):
+            local, glob, cached, snap, in_report = state
+            if in_report:
+                return []
+            rows = [list(row) for row in local]
+            rows[i][j] = k
+            return [(tuple(tuple(row) for row in rows), glob, cached, snap,
+                     in_report)]
+        return action
+
+    def rebind_global(j, k):
+        def action(state):
+            local, glob, cached, snap, in_report = state
+            if in_report:
+                return []
+            new_glob = list(glob)
+            new_glob[j] = k
+            return [(local, tuple(new_glob), cached, snap, in_report)]
+        return action
+
+    init = (empty_local, empty_glob,
+            tuple(False for _ in IDX_MODES), empty_snap, False)
+
+    actions = [("Start", start)]
+    actions += [(f"Build({m})", build(i)) for i, m in enumerate(IDX_MODES)]
+    actions += [("End", end), ("Abort", abort)]
+    for i, m in enumerate(IDX_MODES):
+        for j, c in enumerate(IDX_COMMANDS):
+            for k in IDX_KEYS:
+                actions.append((f"Rebind({m},{c},{k})", rebind(i, j, k)))
+    for j, c in enumerate(IDX_COMMANDS):
+        for k in IDX_KEYS:
+            actions.append((f"RebindGlobal({c},{k})", rebind_global(j, k)))
+
+    def type_ok(state):
+        local, glob, cached, snap, in_report = state
+        values = set(IDX_KEYS) | {UNBOUND}
+        return all(key in values for row in local for key in row) and \
+            all(key in values for key in glob) and \
+            all(isinstance(v, bool) for v in cached) and \
+            all(key in values for row in snap for key in row) and \
+            isinstance(in_report, bool)
+
+    def audit_matches(state):
+        local, glob, cached, snap, in_report = state
+        if not in_report:
+            return True
+        for i in range(len(IDX_MODES)):
+            for j in range(len(IDX_COMMANDS)):
+                served = (snap[i][j] if cached[i]
+                          else resolve(local, glob, i, j))
+                if served != resolve(local, glob, i, j):
+                    return False
+        return True
+
+    invariants = {"TypeOK": type_ok, "AuditMatches": audit_matches}
+    return init, actions, invariants, None
+
+
+# --------------------------------------------------------------------------
 # Runner
 # --------------------------------------------------------------------------
 
@@ -994,6 +1117,12 @@ CASES = [
     ("KeyfreqModes (bug: stale key after mode off)",
      mode_model(stale_keys=True),
      "NoStaleKeys", None),
+    ("KeyfreqIndex (fixed)",
+     index_model(),
+     None, 1180),
+    ("KeyfreqIndex (bug: never clears the index)",
+     index_model(clear_at_start=False, clear_at_end=False),
+     "AuditMatches", None),
 ]
 
 

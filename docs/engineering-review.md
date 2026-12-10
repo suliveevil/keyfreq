@@ -299,3 +299,26 @@ keyfreq: state at 2026-12-06 02:46:11
 1. `.chars` / `.keys` 视图写失败只报 message，不中止压缩。数据仍在快照与日归档里，视图可由下一次压缩重建；但如果用户只看视图，会短暂看到旧值。
 2. 日归档仍是“每次保存增量写 + 失败留 leftover”，不是从日志幂等重放。它保证不丢，但不保证“同一日志重放两次得到同一归档”。要彻底幂等，需要日归档也改成 append-only，这是下一步而不是本轮。
 3. 压缩窗口内如果有进程正在写旧 inode，这些行会落进 aside 尾部，靠“静置两轮 + 只折新增”收进来；如果写入方在 20 ms 之后才落盘，仍可能丢——这是 bounded staleness，不是零丢失。
+
+## §12 报告侧的一轮优化：keymap 反向索引（2026-12-13）
+
+报告慢的原因只有一处：`keyfreq--where-is-string` 为每个 (mode, command) 调一次 `where-is-internal`，而 `where-is-internal` 每调一次就扫完整个 mode keymap、它的 parent 链和 `global-map`。真实数据 5,110 个 (mode, command) 对、142 个 mode，等于上千次全表扫描。
+
+改法是把它反过来：每个 keymap 扫一遍，建“命令 → 键序列”的反向索引，按 keymap 对象 `eq` 缓存；解析一个 mode 的命令时按“自身 → `keymap-parent` 链 → `global-map`”就近取第一个命中。这个顺序就是 `where-is-internal` 的搜索顺序，所以语义没变，变的只是谁扫谁。
+
+| 位置 | 前 | 后 |
+|------|-----|-----|
+| 单次解析（µs） | 112 | 7.2 |
+| 5,110 次解析（ms） | 575 | 37 |
+| `keyfreq-html`（ms） | 302 | 162 |
+| `keyfreq-html-v2`（ms） | 267 | 128 |
+
+输出没有变：同一份真实数据下，新旧代码生成的 HTML 逐字节相同，只差时间戳那一行。这是差分测试的前提——5,110 个命令逐个对比 `where-is-internal` 与索引结果，差异从 500 收敛到 16，剩下的全是 macOS AppKit 事件（`<ns-new-frame>`、`<ns-power-off>`），它们不是人能按的键，`where-is-internal` 本来也会跳过，于是加了 `keyfreq--real-event-p` 过滤。
+
+第二处是 `keyfreq--html-graph-groups`：原先每个 mode 都 `maphash` 整个表，等于 O(modes × entries)；改成先一次分桶到 `by-mode`，再按 mode 遍历。
+
+索引是缓存，缓存叠在可变状态上最容易出的错是“跨报告残留”。两道纪律：每次报告开始与结束都把缓存置 `nil`；报告内不会重新绑定按键（同步 Elisp，中间不跑用户命令）。`verify/tla/KeyfreqIndex.tla` 把这两条写成 `Start` 的清空和 `Rebind` 的守卫，不变量 `AuditMatches` 在“从不清空”的配置下被违反（1180 个可达状态的 fixed 配置通过）。
+
+顺带把 `checkdoc` 从 34 条警告清到 0：文档字符串首行补成完整句子，参数名统一大写，行首左括号改写，`C-n` 这类硬编码键序列换掉。这一层不影响行为，但让下一次改动有干净的基线。
+
+

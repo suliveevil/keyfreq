@@ -53,6 +53,8 @@ run_fixed KeyfreqCompact KeyfreqCompact.cfg || status=1
 run_buggy KeyfreqCompact KeyfreqCompact-bug.cfg NoAccumulation || status=1
 run_fixed KeyfreqLock KeyfreqLock.cfg || status=1
 run_buggy KeyfreqLock KeyfreqLock-bug.cfg MutualExclusion || status=1
+run_fixed KeyfreqIndex KeyfreqIndex.cfg || status=1
+run_buggy KeyfreqIndex KeyfreqIndex-bug.cfg AuditMatches || status=1
 
 rm -rf states
 rm -f *_TTrace_*.tla *_TTrace_*.bin

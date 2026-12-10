@@ -20,7 +20,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## A. 按键采集
 
-代码锚点：`keyfreq-pre-command-hook`（750）、`keyfreq--record-keys`（795）、`keyfreq--record-prompt`（706）、`keyfreq--prompt-functions`（722）。
+代码锚点：`keyfreq-pre-command-hook`（758）、`keyfreq--record-keys`（803）、`keyfreq--record-prompt`（714）、`keyfreq--prompt-functions`（730）。
 
 状态：
 
@@ -51,7 +51,7 @@ keyfreq 没有显式的状态机框架，但它的行为由若干组变量和钩
 
 ## B. 保存事务：日志 + 快照
 
-代码锚点：`keyfreq-table-save`（3543）、`keyfreq--log-append`（2865）、`keyfreq--log-replay-into`（2956）、`keyfreq--log-compact`（3122）、`keyfreq--log-compact-1`（3066）、`keyfreq--log-fold`（3020）、`keyfreq--archive-logged-deltas`（3512）、`keyfreq--log-maintenance`（3488）、`keyfreq--log-record`（2834）、`keyfreq--key-file`（783）、`keyfreq--key-daily-file`（1327）。
+代码锚点：`keyfreq-table-save`（3668）、`keyfreq--log-append`（2982）、`keyfreq--log-replay-into`（3073）、`keyfreq--log-compact`（3242）、`keyfreq--log-compact-1`（3186）、`keyfreq--log-fold`（3140）、`keyfreq--archive-logged-deltas`（3635）、`keyfreq--log-maintenance`（3611）、`keyfreq--log-record`（2951）、`keyfreq--key-file`（791）、`keyfreq--key-daily-file`（1340）。
 
 状态：
 
@@ -156,7 +156,7 @@ sequenceDiagram
 
 ## D. 模式生命周期
 
-代码锚点：`keyfreq-mode`（150）、`keyfreq-autosave-mode`（3788）、`keyfreq-autosave--do`（3815）、`keyfreq-mustsave--do`（3820）。
+代码锚点：`keyfreq-mode`（150）、`keyfreq-autosave-mode`（3913）、`keyfreq-autosave--do`（3941）、`keyfreq-mustsave--do`（3946）。
 
 状态：`keyfreq-mode` 开关、`keyfreq-autosave-mode` 开关、`pre-command-hook` 是否安装、`kill-emacs-hook` 是否安装、autosave timer、prompt advice 列表。
 
@@ -176,7 +176,7 @@ sequenceDiagram
 
 ## E. 归档分层与压缩
 
-代码锚点：`keyfreq--compact-move`（1587）、`keyfreq--compact-commit`（1505）、`keyfreq--compact-finish`（1558）、`keyfreq--compact-locked`（1628）。
+代码锚点：`keyfreq--compact-move`（1600）、`keyfreq--compact-commit`（1518）、`keyfreq--compact-finish`（1571）、`keyfreq--compact-locked`（1641）。
 
 状态：日归档、月归档、年归档、`.compact` 暂存区（按 tier 分子目录）、`<period>.old.<ext>`、暂存区内的日/月文件。
 
@@ -203,7 +203,7 @@ sequenceDiagram
 
 ## F. 报告周期
 
-代码锚点：`keyfreq--report-snapshots`（1811）、`keyfreq--rebuild-rollup-locked`（1749）、`keyfreq--recent-archives`（1382）。
+代码锚点：`keyfreq--report-snapshots`（1824）、`keyfreq--rebuild-rollup-locked`（1762）、`keyfreq--recent-archives`（1395）。
 
 状态：只读快照，不改变持久层。报告周期决定读哪些层：
 
@@ -238,6 +238,28 @@ sequenceDiagram
 
 ---
 
+## H. keymap 反向索引（2026-12-13）
+
+代码锚点：`keyfreq--keymap-index`（2021）、`keyfreq--keymap-chain`（2047）、`keyfreq--where-is-sequences`（2062）、`keyfreq--where-is-string`（2079）、`keyfreq--real-event-p`（2011）。
+
+状态：`keyfreq--keymap-index-cache` 是 `keymap → (命令 → 键序列)` 的哈希表，`nil` 表示不缓存。
+
+问题：旧实现为每个 (mode, command) 调一次 `where-is-internal`，每次都要扫完整个 mode keymap、它的 parent 链和 `global-map`。真实数据下 142 个 mode × 约 12 个命令 ≈ 1700 次全表扫描，占 `keyfreq-html-v2` 一半以上时间。
+
+| 触发 | 守卫 | 动作 |
+|------|------|------|
+| `keyfreq-html-v2` 开始 | — | 建空缓存表 |
+| 第一次查某个 keymap | 该 keymap 未建索引 | `map-keymap` 走一遍，记下“命令 → 首个键序列” |
+| 查 mode 的键 | — | 自身 keymap → `keymap-parent` 链 → `global-map`，就近命中即返回，与 `where-is-internal` 的搜索顺序一致 |
+| 显式传入 keymap 列表 | 参数是列表 | 交回 `where-is-internal`：列表的语义是“只搜这些 map”，没有 parent 和 global 兜底 |
+| `keyfreq-html-v2` 结束 | — | 置 `nil`，下次报告重建 |
+
+不变量：报告期间，索引给出的键序列必须等于现场解析的结果。保证来自两条纪律——每次报告开始丢弃旧索引；报告内不重新绑定按键（报告是同步 Elisp）。`verify/tla/KeyfreqIndex.tla` 把这两条写成了 `Start` 的清空与 `Rebind` 的守卫，不变量 `AuditMatches` 在“从不清空”的配置下被违反。
+
+实测：同一批 5110 个 (mode, command) 解析，索引 37 ms、`where-is-internal` 575 ms；整份报告 302 ms → 162 ms（`keyfreq-html`）、267 ms → 128 ms（`keyfreq-html-v2`），输出与优化前逐字节相同（仅时间戳不同）。
+
+---
+
 ## 指令 → 转移总表
 
 | 用户/系统指令 | 进入的状态机 | 关键守卫 | 结果 |
@@ -250,7 +272,7 @@ sequenceDiagram
 | autosave timer 到期 | B → C | 有活要干 | 加锁保存；脏 rollup 也算有活 |
 | `M-x keyfreq-save-now` | B | 总有活 | 强制追加；日志落盘即返回 t |
 | `M-x keyfreq-compact-archives` | E → C | 保留期 ≥ 30 | 移动、写粗粒度归档、删除暂存 |
-| 打开报告页 | F → G | 周期/模式合法 | 从对应层汇总，不写盘 |
+| 打开报告页 | F → H → G | 周期/模式合法 | 从对应层汇总，不写盘；键序列走反向索引 |
 | 切换周期/模式/排序 | G | 值在索引中 | 只重绘，不改数据 |
 
 ---
@@ -296,6 +318,7 @@ JSON，字符与按键都在同一行里；`.chars` / `.keys` 是压缩时从日
 | 关闭 `record-keys` 导致已记录键不落盘 | 关闭前的按键永远丢失 | key 行随每次保存进日志，压缩时才折进 `.keys` | `keyfreq-ert-keys-recorded-before-the-option-was-off-are-saved` |
 | 无条件释放锁可能删掉他人的锁 | `ReleaseMode = "any"` 时 `MutualExclusion` 违反 | 释放前校验锁内 PID；删除容忍文件已缺失 | `keyfreq-ert-release-lock-leaves-a-foreign-lock-alone` |
 | 压缩把同一 aside 读三轮、每轮都折 | 同一批记录被加两次 | 只读不折，最后读一次、折一次；再静置两轮只折新增尾部 | `keyfreq-ert-key-archive-is-not-counted-twice` |
+| 索引跨报告残留 | `ClearAtStart = FALSE` 时 `AuditMatches` 违反 | 每次报告开始与结束都清空缓存 | `verify/tla/KeyfreqIndex.tla`；`keyfreq-html-index-matches-where-is-internal` |
 | 压缩 commit 用“加”而非“赋值” | `CommitMode = "add"` 时 `NoAccumulation` 违反 | 代码始终先读 `.old` 与暂存文件再赋值写目标 | 由 `KeyfreqCompact.tla` 验证；文件级行为由既有归档测试覆盖 |
 
 TLA+ 模型和 ERT 测试是两层证据：模型在有限状态空间里穷举交错，测试在真实 Emacs 里固定具体行为。模型通过不代表代码一定正确，但它把“所有可能的执行顺序”压到了可检查的规模。

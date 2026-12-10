@@ -28,16 +28,28 @@ kk_cards:
     unique_setup_and_commands:
         id: a2fe682c-dd3d-4e1a-bee0-75f5d4190a8f
         title: Keyfreq Emacs 命令频次统计与热图报告
+    build_system:
+        id: 859938e7-b271-4439-8671-0c5636f22b2e
+        title: 构建与验证流水线：ERT + Python + TLA+ TLC
     configuration_system:
         id: 4f4d2898-7fc6-4872-b47c-930466583077
-        title: Keyfreq Emacs 扩展的定制化系统（defcustom 配置项与存档文件）
+        title: Keyfreq Emacs 扩展的定制化系统与追加式日志持久化（defcustom 配置与 log-backed storage）
+    dependency_management:
+        id: 560af0e8-bf0b-4aa4-8c28-23a894780899
+        title: Emacs 第三方库与外部依赖声明
     error_handling:
         id: 23dd87ed-d744-47c2-8561-f11d6fcb9a8d
-        title: Emacs Lisp 错误处理：condition-case / ignore-errors / user-error 三分模型
+        title: Emacs Lisp 错误处理：condition-case / ignore-errors / user-error + JSON 追加日志的容错
     frontend_style:
         id: ee1f07b0-27c8-4a92-851e-ae62b36c0b90
-        title: Keyfreq 热图报告的内联 CSS 与原生 JS 交互样式
+        title: Keyfreq 报告页面的扁平 CSS + 原生 JS 交互样式
+    logging_system:
+        id: c07697b1-0c0a-425c-b291-feff50ca34d7
+        title: 追加式 JSON 日志与原子快照持久化 (log-backed storage)
 kk_repo_cards:
+    - build_system
     - configuration_system
+    - dependency_management
     - error_handling
     - frontend_style
+    - logging_system

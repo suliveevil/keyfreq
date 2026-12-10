@@ -1,6 +1,6 @@
 # keyfreq 的 TLA+ 验证模型
 
-这套模型用 TLA+（Leslie Lamport 发明的时序逻辑规范语言）描述 keyfreq 里四组容易出错的状态机，再用 TLC 穷举所有可达状态和交错。每个模型都有两个配置：
+这套模型用 TLA+（Leslie Lamport 发明的时序逻辑规范语言）描述 keyfreq 里五组容易出错的状态机，再用 TLC 穷举所有可达状态和交错。每个模型都有两个配置：
 
 - **fixed**：修复后的设计，必须报告 `No error has been found`；
 - **buggy**：把修复前的行为作为一个常量开关打开，必须报告指定不变量被违反。
@@ -21,6 +21,7 @@ verify/
     ├── KeyfreqStore.tla    # 日志 + 快照：持久等价、aside 只吸收一次
     ├── KeyfreqCompact.tla  # 压缩：不累加、不翻倍、层间不重叠
     ├── KeyfreqLock.tla     # 压缩锁：互斥、压缩必持锁、只释放自己的锁
+    ├── KeyfreqIndex.tla    # keymap 反向索引：服务值等于现场解析、缓存跨报告不残留
     └── *.cfg               # 每个模块的 fixed / buggy 配置
 ```
 
@@ -28,13 +29,13 @@ verify/
 
 TLA+ 本身离不开 JVM：TLC 和 Apalache 都跑在 Java 上，没有纯 Python 或纯 JS 的官方模型检验器。所以不装 Java 有两条路：
 
-1. **换检验器，用同一套模型**：`verify/py/modelcheck.py` 是一个零依赖的显式状态模型检验器，把四个 `.tla` 模块逐行移植成 Python，并额外补了一个未进 TLA 的模式生命周期模型，在同样的常量下穷举同样的状态空间，检查同样的不变量，并对“某条活性属性”做弱公平性下的公平回路搜索（当前四个 TLA 模型只检查安全不变量，活性检查留给模式模型）。
+1. **换检验器，用同一套模型**：`verify/py/modelcheck.py` 是一个零依赖的显式状态模型检验器，把五个 `.tla` 模块逐行移植成 Python，并额外补了一个未进 TLA 的模式生命周期模型，在同样的常量下穷举同样的状态空间，检查同样的不变量，并对“某条活性属性”做弱公平性下的公平回路搜索（当前五个 TLA 模型只检查安全不变量，活性检查留给模式模型）。
 2. **只跑回归测试**：`test/*.el` 六套 ERT 不需要任何外部工具。
 
 推荐第一条，因为它保留了“穷举所有交错”的性质，而不只是几个固定场景：
 
 ```sh
-python3 verify/py/modelcheck.py           # 十三次运行，约 1 秒
+python3 verify/py/modelcheck.py           # 十五次运行，约 1 秒
 python3 verify/py/modelcheck.py --trace   # 打印反例路径
 ./verify/run-checks.sh                    # ERT + Python 模型（有 jar 时加跑 TLC）
 ```
@@ -232,6 +233,31 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 | autosave 关闭时无条件摘钩子 | `KillHookIffEither` 违反；8 可达 |
 | 模式关闭后保留 `lastKeys` | `NoStaleKeys` 违反；7 可达 |
 
+## 模型六：KeyfreqIndex
+
+对应本轮引入的 keymap 反向索引：`keyfreq--keymap-index`、`keyfreq--keymap-chain`、`keyfreq--where-is-sequences`、`keyfreq-html-v2` 里对 `keyfreq--keymap-index-cache` 的两次清空。
+
+动机是性能：`where-is-internal` 每次调用都扫整个 keymap，报告里 142 个 mode × 约 12 个命令 ≈ 1700 次全表扫描。改成每个 keymap 建一次“命令 → 键序列”的反向索引，解析顺序仍是“自身的 keymap → `keymap-parent` 链 → `global-map`”，和 `where-is-internal` 一致。
+
+索引是缓存，缓存叠在可变状态上就是报告出错的经典位置。模型的三条约束：
+
+- 索引在每个报告**开始时**丢弃，上一次运行记录下的任何东西都不会被这一次服务；
+- 报告内不会重新绑定按键——报告是同步的 Emacs Lisp，中间不跑用户命令，所以构建索引时的 keymap 就是整个报告期间的 keymap；
+- 于是构建后的快照永远等于现场解析。
+
+状态：`local`（各 mode 自身 keymap）、`glob`（global-map）、`cached`（哪些 mode 已建索引）、`snap`（建索引时记下的快照）、`inReport`。
+
+动作：`Start`、`Build(m)`、`End`、`Abort`（报告中途抛错，跳过收尾清空）、`Rebind`、`RebindGlobal`。`Rebind` 只在报告外允许，这正是上面第二条约束的写法。
+
+不变量 `AuditMatches`：报告进行中，每个 (mode, command) 的“服务值”等于现场解析值。它只在报告内断言——`Abort` 可能留下陈旧缓存，那无害的前提恰好是下次 `Start` 会清空它。
+
+| 配置 | 结果 |
+|------|------|
+| fixed（`ClearAtStart = ClearAtEnd = TRUE`） | 通过；1180 可达 |
+| 从不清空（`ClearAtStart = ClearAtEnd = FALSE`） | `AuditMatches` 违反；第一次报告建好的索引，在跨报告改键之后仍然被服务 |
+
+反例：Start → Build(m1) → End → Rebind(m1,c1,k2) → Start → 服务值仍是 k1。
+
 ## 属性测试：F/G 两类
 
 报告周期和前端不是状态机，穷举状态没有意义；它们的风险是“聚合算错”和“文本没转义”。`test/keyfreq-property-tests.el` 用确定性随机输入覆盖这两类：
@@ -254,7 +280,8 @@ java -cp /tmp/tla2tools.jar tlc2.TLC \
 
 | 模型 | 代码入口 |
 |------|----------|
-| `KeyfreqCapture` | `keyfreq-pre-command-hook` (750)、`keyfreq--record-keys` (795)、`keyfreq--record-prompt` (706) |
+| `KeyfreqCapture` | `keyfreq-pre-command-hook` (758)、`keyfreq--record-keys` (803)、`keyfreq--record-prompt` (714) |
 | `KeyfreqStore` | `keyfreq-table-save`、`keyfreq--log-append`、`keyfreq--log-compact-1`、`keyfreq--log-fold` |
-| `KeyfreqCompact` | `keyfreq--compact-move` (1587)、`keyfreq--compact-commit` (1505)、`keyfreq--compact-finish` (1558) |
+| `KeyfreqCompact` | `keyfreq--compact-move` (1600)、`keyfreq--compact-commit` (1518)、`keyfreq--compact-finish` (1571) |
 | `KeyfreqLock` | `keyfreq-file-claim-lock`、`keyfreq-file-is-unlocked`、`keyfreq--with-file-lock`、`keyfreq--log-compact` |
+| `KeyfreqIndex` | `keyfreq--keymap-index`、`keyfreq--keymap-chain`、`keyfreq--where-is-sequences`、`keyfreq--where-is-string`、`keyfreq-html-v2` |

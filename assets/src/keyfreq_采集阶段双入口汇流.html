@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>keyfreq 采集阶段双入口汇流</title>
+<style>
+  body { margin: 0; padding: 0; background: #fff; width: 1080px; }
+  svg { display: block; }
+  text {
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .mono { font-family: "SF Mono", Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+
+<svg viewBox="0 0 1080 500" width="1080" height="500" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9aa5b1"/>
+    </marker>
+  </defs>
+
+  <!-- 左：两个入口 -->
+  <rect x="30" y="50" width="330" height="100" rx="12" fill="#e8f0fe"/>
+  <text x="195" y="90" text-anchor="middle" font-size="18" font-weight="700" fill="#174ea6">命令循环内的钩子</text>
+  <text x="195" y="120" text-anchor="middle" font-size="13" class="mono" fill="#174ea6">pre-command-hook</text>
+
+  <rect x="30" y="210" width="330" height="100" rx="12" fill="#eae8fb"/>
+  <text x="195" y="250" text-anchor="middle" font-size="18" font-weight="700" fill="#4c1d95">命令循环外的读键</text>
+  <text x="195" y="280" text-anchor="middle" font-size="13" class="mono" fill="#4c1d95">read-event / read-char / read-key</text>
+
+  <!-- 中：过滤器 -->
+  <rect x="410" y="130" width="270" height="100" rx="12" fill="#fdebd0"/>
+  <text x="545" y="170" text-anchor="middle" font-size="18" font-weight="700" class="mono" fill="#9a4a06">keyfreq-match-p</text>
+  <text x="545" y="200" text-anchor="middle" font-size="13" fill="#9a4a06">排除名单 + 正则缓存（编译一次）</text>
+
+  <!-- 右：三张表 -->
+  <rect x="770" y="30" width="280" height="76" rx="12" fill="#e6f4ea"/>
+  <text x="910" y="62" text-anchor="middle" font-size="17" font-weight="700" class="mono" fill="#137333">keyfreq-table</text>
+  <text x="910" y="88" text-anchor="middle" font-size="13" fill="#137333">命令调用次数增量</text>
+
+  <rect x="770" y="142" width="280" height="76" rx="12" fill="#e6f4ea"/>
+  <text x="910" y="174" text-anchor="middle" font-size="17" font-weight="700" class="mono" fill="#137333">keyfreq-char-table</text>
+  <text x="910" y="200" text-anchor="middle" font-size="13" fill="#137333">插入字符数增量</text>
+
+  <rect x="770" y="254" width="280" height="76" rx="12" fill="#e6f4ea"/>
+  <text x="910" y="286" text-anchor="middle" font-size="17" font-weight="700" class="mono" fill="#137333">keyfreq-key-table</text>
+  <text x="910" y="312" text-anchor="middle" font-size="13" fill="#137333">按键计数增量</text>
+
+  <!-- 箭头：左 → 中 -->
+  <path d="M360,100 L404,176" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M360,260 L404,184" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+
+  <!-- 箭头：中 → 右 -->
+  <path d="M680,180 L764,70" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M680,180 L764,180" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M680,180 L764,290" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+
+  <!-- 脚注 -->
+  <line x1="30" y1="366" x2="1050" y2="366" stroke="#e5e7eb" stroke-width="1"/>
+  <text x="30" y="398" font-size="13.5" fill="#6b7280">命令计数在记录时就过滤，按键计数留到落盘时再过滤 —— 时机不同，是为了让两份文件的口径始终一致。</text>
+  <text x="30" y="426" font-size="13.5" fill="#6b7280">钩子记的是上一条命令的键：keyfreq--last-keys 配 real-last-command，先记录、后更新，所以配对错开一步。</text>
+  <text x="30" y="454" font-size="13.5" fill="#6b7280">读键 advice 的集合按 subrp 决定：read-key 是 primitive 时才与 read-event / read-char 一起 advise，否则同一次按键会被数两遍。</text>
+  <text x="30" y="482" font-size="13.5" fill="#6b7280">快速计数路径（默认开）把最热路径压成整数运算：dense counters 存调用数与字符数，按键先入 key journal，查询或保存时再 flush。</text>
+</svg>
+
+</body>
+</html>

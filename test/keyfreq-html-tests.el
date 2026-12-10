@@ -612,15 +612,59 @@
   "A single-event binding can arrive as a bare symbol, not a vector."
   (should (equal "<down>" (keyfreq--describe-keys 'down)))
   (should-not (keyfreq--pseudo-binding-p 'down))
+  ;; A list of keymaps is still handed to `where-is-internal' verbatim,
+  ;; so its bare-symbol shapes must survive.
   (cl-letf (((symbol-function 'where-is-internal)
              (lambda (&rest _) '(down))))
-    (should (equal "&lt;down&gt;" (keyfreq--where-is-string 'next-line nil))))
+    (should (equal "&lt;down&gt;"
+                   (keyfreq--where-is-string 'next-line (list global-map)))))
   (cl-letf (((symbol-function 'where-is-internal)
              (lambda (&rest _) '(menu-bar))))
-    (should (equal "" (keyfreq--where-is-string 'next-line nil)))))
+    (should (equal "" (keyfreq--where-is-string 'next-line (list global-map)))))
+  ;; The reverse index sees the same event as a one-element vector.
+  (let ((map (make-sparse-keymap)))
+    (define-key map [down] 'keyfreq-html-test-unbound-command)
+    (should (equal "&lt;down&gt;"
+                   (keyfreq--where-is-string
+                    'keyfreq-html-test-unbound-command map)))))
 
 ;;; The graph is drawn by script.js from a tab-separated data island, so
 ;;; the tests check what the writer emits, not a finished layout.
+
+(ert-deftest keyfreq-html-index-matches-where-is-internal ()
+  "The reverse index must answer exactly what `where-is-internal' answers.
+
+The index is a cache over the keymaps, so its only defensible contract is
+agreement with the function it replaced: same sequences, same order of
+search (own map, then parents, then `global-map'), for every level of a
+parent chain and for a command that only `global-map' binds."
+  (let* ((command (make-symbol "keyfreq-html-test-command"))
+         (grand (make-sparse-keymap))
+         (parent (make-sparse-keymap))
+         (mode-map (make-sparse-keymap)))
+    (define-key grand "\C-ca" command)
+    (define-key parent "\C-cb" command)
+    (set-keymap-parent parent grand)
+    (set-keymap-parent mode-map parent)
+    (define-key mode-map "\C-cc" command)
+    (cl-flet ((sequences (fn map)
+                (sort (mapcar #'key-description (funcall fn command map))
+                      #'string<)))
+      (let ((keyfreq--keymap-index-cache (make-hash-table :test 'eq)))
+        (dolist (map (list mode-map parent grand))
+          (should (equal (sequences #'where-is-internal map)
+                         (sequences #'keyfreq--where-is-sequences map)))
+          ;; Second call comes from the cache and must not drift.
+          (should (equal (sequences #'where-is-internal map)
+                         (sequences #'keyfreq--where-is-sequences map))))
+        ;; A mode keymap that binds nothing still reaches `global-map'.
+        (should (equal (sort (mapcar #'key-description
+                                     (where-is-internal 'next-line mode-map))
+                             #'string<)
+                       (sort (mapcar #'key-description
+                                     (keyfreq--where-is-sequences
+                                      'next-line mode-map))
+                             #'string<)))))))
 
 (ert-deftest keyfreq-html-graph-rows-carry-counts ()
   "one record per mode and per node"

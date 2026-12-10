@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>keyfreq 全景数据流五阶段</title>
+<style>
+  :root {
+    --ink: #1f2933;
+    --mut: #6b7280;
+    --line: #9aa5b1;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 48px 44px;
+    width: 1080px;
+    background: #fff;
+    color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .flow {
+    display: grid;
+    grid-template-columns: 580px 1fr;
+    align-items: center;
+  }
+  .card-cell { grid-column: 1; display: flex; justify-content: center; }
+  .card {
+    width: 540px;
+    border-radius: 12px;
+    padding: 16px 22px;
+    text-align: center;
+  }
+  .card .t { font-size: 19px; font-weight: 700; letter-spacing: .2px; }
+  .card .d { margin-top: 7px; font-size: 14px; line-height: 1.55; }
+  .card .d code, .note code, .foot code {
+    font-family: "SF Mono", Menlo, Consolas, monospace;
+    font-size: .95em;
+  }
+  .c1 { background: #e8f0fe; color: #174ea6; }
+  .c2 { background: #e6f4ea; color: #137333; }
+  .c3 { background: #fdebd0; color: #9a4a06; }
+  .c4 { background: #eae8fb; color: #4c1d95; }
+  .c5 { background: #e6f4ea; color: #137333; }
+
+  .arrow-cell { grid-column: 1; height: 48px; display: flex; justify-content: center; }
+  .arrow { width: 2px; background: var(--line); position: relative; }
+  .arrow::after {
+    content: "";
+    position: absolute;
+    bottom: -1px; left: -4px;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 8px solid var(--line);
+  }
+  .note-cell {
+    grid-column: 2;
+    display: flex;
+    align-items: center;
+    padding-left: 64px;
+    color: var(--mut);
+    font-size: 15px;
+  }
+
+  .foot {
+    margin-top: 34px;
+    padding-top: 18px;
+    border-top: 1px solid #e5e7eb;
+    color: var(--mut);
+    font-size: 13.5px;
+    line-height: 1.85;
+  }
+  .foot b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="flow">
+
+  <div class="card-cell">
+    <div class="card c1">
+      <div class="t">① 采集 · Capture</div>
+      <div class="d"><code>pre-command-hook</code> + 读键 advice（<code>read-event</code> / <code>read-char</code> / <code>read-key</code>）</div>
+    </div>
+  </div>
+  <div></div>
+
+  <div class="arrow-cell"><div class="arrow"></div></div>
+  <div class="note-cell">计数事件</div>
+
+  <div class="card-cell">
+    <div class="card c2">
+      <div class="t">② 暂存 · Buffer</div>
+      <div class="d">内存三份增量：调用次数 <code>(模式 . 命令)</code>、插入字符数、按键 <code>(模式 命令 键)</code></div>
+    </div>
+  </div>
+  <div></div>
+
+  <div class="arrow-cell"><div class="arrow"></div></div>
+  <div class="note-cell">等待落盘</div>
+
+  <div class="card-cell">
+    <div class="card c3">
+      <div class="t">③ 触发 · Trigger</div>
+      <div class="d">600 秒定时 / 退出 Emacs / <code>M-x keyfreq-save-now</code></div>
+    </div>
+  </div>
+  <div></div>
+
+  <div class="arrow-cell"><div class="arrow"></div></div>
+  <div class="note-cell">保存请求</div>
+
+  <div class="card-cell">
+    <div class="card c4">
+      <div class="t">④ 落盘 · Persist</div>
+      <div class="d">追加一行 JSON（不加锁）→ 写日归档视图 → 日志够长才压缩（压缩才加锁）</div>
+    </div>
+  </div>
+  <div></div>
+
+  <div class="arrow-cell"><div class="arrow"></div></div>
+  <div class="note-cell">日志 + 视图</div>
+
+  <div class="card-cell">
+    <div class="card c5">
+      <div class="t">⑤ 读取 · Serve</div>
+      <div class="d"><code>keyfreq-show</code> / <code>keyfreq-html-v2</code> / <code>keyfreq-json</code></div>
+    </div>
+  </div>
+  <div></div>
+
+</div>
+
+<div class="foot">
+  <b>与旧图的三处差别：</b>④ 不再是「加锁 → 当日归档 → 累计视图」，保存只追加一行日志，锁只归压缩；② 多记了插入字符数这一份增量；
+  ① 读键 advice 的集合按 <code>subrp</code> 决定，<code>read-key</code> 是 primitive 时才与 <code>read-event</code> / <code>read-char</code> 一起 advise，否则同一次按键会被数两遍。
+</div>
+
+</body>
+</html>

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>keyfreq 落盘写路径与容错</title>
+<style>
+  :root { --ink:#1f2933; --mut:#6b7280; --line:#9aa5b1; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 44px 44px;
+    width: 1080px;
+    background: #fff;
+    color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  code, .mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: .95em; }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 520px 52px 420px;
+    grid-template-rows: repeat(5, 78px 40px) 78px auto;
+  }
+  .step {
+    height: 78px;
+    border-radius: 12px;
+    padding: 12px 18px;
+    background: #e8f0fe;
+    color: #174ea6;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .step .t { font-size: 17px; font-weight: 700; }
+  .step .d { margin-top: 5px; font-size: 13px; line-height: 1.45; }
+  .decide { background: #fdebd0; color: #9a4a06; }
+
+  .arrow { display: flex; justify-content: center; }
+  .arrow i { width: 2px; background: var(--line); position: relative; display: block; }
+  .arrow i::after {
+    content: ""; position: absolute; bottom: -1px; left: -4px;
+    border-left: 5px solid transparent; border-right: 5px solid transparent;
+    border-top: 8px solid var(--line);
+  }
+
+  .branch { position: relative; }
+  .branch i {
+    position: absolute; left: 0; top: 38px; width: 46px; height: 2px;
+    background: var(--line); display: block;
+  }
+  .branch i::after {
+    content: ""; position: absolute; right: -1px; top: -4px;
+    border-top: 5px solid transparent; border-bottom: 5px solid transparent;
+    border-left: 8px solid var(--line);
+  }
+  .branch span {
+    position: absolute; left: 14px; top: 14px;
+    font-size: 13px; color: var(--mut);
+  }
+
+  .panel {
+    border-radius: 12px;
+    padding: 16px 20px;
+    background: #e6f4ea;
+    color: #137333;
+    align-self: start;
+  }
+  .panel .pt { font-size: 17px; font-weight: 700; margin-bottom: 4px; }
+  .panel .base { font-size: 12.5px; margin-bottom: 12px; color: #3d7a4d; }
+  .panel ol { margin: 0; padding-left: 20px; }
+  .panel li { font-size: 13px; line-height: 1.75; }
+  .files { margin: 0; padding: 0; list-style: none; }
+  .files li { font-size: 12.5px; line-height: 1.5; margin-bottom: 10px; }
+  .files li b { display: block; font-weight: 600; }
+  .files li span { color: #3d7a4d; }
+
+  .foot {
+    margin-top: 30px;
+    padding-top: 18px;
+    border-top: 1px solid #e5e7eb;
+    color: var(--mut);
+    font-size: 13px;
+    line-height: 1.85;
+  }
+  .foot b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<div class="grid">
+
+  <!-- 左链：五个步骤 + 一个判断 -->
+  <div class="step" style="grid-column:1; grid-row:1;">
+    <div class="t">触发保存</div>
+    <div class="d">600 秒定时 · 退出 Emacs · <code>M-x keyfreq-save-now</code></div>
+  </div>
+  <div class="arrow" style="grid-column:1; grid-row:2;"><i></i></div>
+
+  <div class="step" style="grid-column:1; grid-row:3;">
+    <div class="t">flush 快速计数器 + 日维护</div>
+    <div class="d">把 dense counters 与按键 journal 物化进内存表 —— <b>不加锁</b></div>
+  </div>
+  <div class="arrow" style="grid-column:1; grid-row:4;"><i></i></div>
+
+  <div class="step" style="grid-column:1; grid-row:5;">
+    <div class="t">计算三份增量</div>
+    <div class="d">命令计数 · 插入字符数 · 按键</div>
+  </div>
+  <div class="arrow" style="grid-column:1; grid-row:6;"><i></i></div>
+
+  <div class="step" style="grid-column:1; grid-row:7;">
+    <div class="t">追加一行 JSON</div>
+    <div class="d"><code>&lt;keyfreq-file&gt;.log</code> · O_APPEND · <b>不加锁</b>，两个 Emacs 各自整行交错</div>
+  </div>
+  <div class="arrow" style="grid-column:1; grid-row:8;"><i></i></div>
+
+  <div class="step" style="grid-column:1; grid-row:9;">
+    <div class="t">写日归档视图</div>
+    <div class="d"><code>&lt;days&gt;/YYYY-MM-DD.log</code> + <code>.keys</code> · 失败则增量留待下次保存</div>
+  </div>
+  <div class="arrow" style="grid-column:1; grid-row:10;"><i></i></div>
+
+  <div class="step decide" style="grid-column:1; grid-row:11;">
+    <div class="t">日志行数 &gt; <code>keyfreq-log-compact-records</code>（默认 32）？</div>
+    <div class="d">否 → 本次到此结束，下次保存再判断</div>
+  </div>
+
+  <!-- 分支箭头 -->
+  <div class="branch" style="grid-column:2; grid-row:11;"><span>是</span><i></i></div>
+
+  <!-- 右上：落盘产物 -->
+  <div class="panel" style="grid-column:3; grid-row:1 / 10;">
+    <div class="pt">落盘产物（按你的实际配置）</div>
+    <div class="base">目录 <span class="mono">~/.emacs.d/assets/</span></div>
+    <ul class="files">
+      <li><b class="mono">keyfreq-log</b><span>快照：全时段命令总数，只在压缩时重写</span></li>
+      <li><b class="mono">keyfreq-log.log</b><span>日志：每次保存追加一行 JSON，权威增量</span></li>
+      <li><b class="mono">keyfreq-log.keys</b><span>全时段按键总数，压缩时从日志物化</span></li>
+      <li><b class="mono">keyfreq-log.chars</b><span>每条命令插入的字符数，压缩时物化</span></li>
+      <li><b class="mono">keyfreq-days/YYYY-MM-DD.log + .keys</b><span>当日增量，权威数据源</span></li>
+      <li><b class="mono">keyfreq-days/.baseline.log</b><span>分层之前的累计基线</span></li>
+      <li><b class="mono">~/.emacs.d/var/keyfreq-log.lock</b><span>PID 锁，只在压缩时使用</span></li>
+    </ul>
+  </div>
+
+  <!-- 右下：压缩 -->
+  <div class="panel" style="grid-column:3; grid-row:11 / 13;">
+    <div class="pt">压缩 · 唯一加锁的地方</div>
+    <ol>
+      <li>把活日志 <code>rename</code> 成 <code>.compacting-&lt;时间戳&gt;</code></li>
+      <li>读这个 aside，直到它的体积不再变化</li>
+      <li>写快照，表头点名这个 aside</li>
+      <li>静置两轮 10 ms，只折新增的尾部</li>
+      <li>删除 aside；已被点名的 aside 不会重放</li>
+    </ol>
+  </div>
+
+</div>
+
+<div class="foot">
+  <b>容错：</b>追加失败 → 增量留在内存，<code>keyfreq-table-save</code> 返回 nil，调用方不得声称已保存；
+  日归档写失败 → 增量停进 pending 表，下次保存补写，不会重复入账；
+  锁被另一个 Emacs 占 → 只跳过压缩，保存照常追加，退出 Emacs 不会卡在锁上。<br>
+  <b>压缩可中断：</b>归档先 <code>rename</code> 进 <code>.compact/day</code> 或 <code>.compact/year</code> 暂存区，再从暂存区整体重算目标文件（赋值而非累加），
+  所以重复执行得到同一组计数；读不动的文件会让整次压缩中止，文件留在暂存区并留一份 <code>.corrupt-&lt;时间戳&gt;</code>。<br>
+  <b>写入方式：</b>走临时文件 + 原子 <code>rename</code>；符号链接写 <code>file-truename</code>，不会被换成普通文件。
+</div>
+
+</body>
+</html>

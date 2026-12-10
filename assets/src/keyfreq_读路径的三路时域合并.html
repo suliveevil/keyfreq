@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>keyfreq 读路径的三路时域合并</title>
+<style>
+  :root { --ink:#1f2933; --mut:#6b7280; --line:#9aa5b1; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 34px 44px 40px;
+    width: 1080px;
+    background: #fff;
+    color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  svg { display: block; }
+  svg text { font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif; }
+  .mono, code { font-family: "SF Mono", Menlo, Consolas, monospace; }
+
+  .chain-title {
+    margin: 26px 0 12px;
+    font-size: 14px;
+    color: var(--mut);
+  }
+  .chain {
+    display: flex;
+    align-items: stretch;
+    gap: 0;
+  }
+  .box {
+    width: 300px;
+    border-radius: 12px;
+    padding: 14px 16px;
+    background: #f1f3f5;
+    text-align: center;
+  }
+  .box .t { font-size: 16px; font-weight: 700; }
+  .box .d { margin-top: 5px; font-size: 13px; color: var(--mut); }
+  .link {
+    width: 70px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+  .link i { width: 100%; height: 2px; background: var(--line); position: relative; display: block; }
+  .link i::after {
+    content: ""; position: absolute; right: -1px; top: -4px;
+    border-top: 5px solid transparent; border-bottom: 5px solid transparent;
+    border-left: 8px solid var(--line);
+  }
+
+  .foot {
+    margin-top: 26px;
+    padding-top: 16px;
+    border-top: 1px solid #e5e7eb;
+    color: var(--mut);
+    font-size: 13px;
+    line-height: 1.85;
+  }
+  .foot b { color: var(--ink); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<svg viewBox="0 0 992 380" width="992" height="380" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5"
+            markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9aa5b1"/>
+    </marker>
+  </defs>
+
+  <!-- 左：三路来源 -->
+  <rect x="0" y="14" width="330" height="88" rx="12" fill="#e8f0fe"/>
+  <text x="165" y="50" text-anchor="middle" font-size="17" font-weight="700" fill="#174ea6">All time</text>
+  <text x="165" y="78" text-anchor="middle" font-size="13" fill="#174ea6">读 keyfreq-file 快照（+ .keys）</text>
+
+  <rect x="0" y="130" width="330" height="88" rx="12" fill="#e8f0fe"/>
+  <text x="165" y="166" text-anchor="middle" font-size="17" font-weight="700" fill="#174ea6">Today / 近 7 天 / 近 30 天</text>
+  <text x="165" y="194" text-anchor="middle" font-size="13" fill="#174ea6">最近的日归档求和，缺失的日子跳过</text>
+
+  <rect x="0" y="246" width="330" height="88" rx="12" fill="#e8f0fe"/>
+  <text x="165" y="282" text-anchor="middle" font-size="17" font-weight="700" fill="#174ea6">各年（由新到旧）</text>
+  <text x="165" y="310" text-anchor="middle" font-size="13" fill="#174ea6">按年分组的归档层：年 + 月 + 日</text>
+
+  <!-- 中：快照 -->
+  <rect x="380" y="132" width="270" height="100" rx="12" fill="#fdebd0"/>
+  <text x="515" y="172" text-anchor="middle" font-size="17" font-weight="700" class="mono" fill="#9a4a06">report-snapshots</text>
+  <text x="515" y="202" text-anchor="middle" font-size="13" fill="#9a4a06">每个快照只含自己区间的新增量</text>
+
+  <!-- 右：载荷与产物 -->
+  <rect x="700" y="52" width="292" height="76" rx="12" fill="#e6f4ea"/>
+  <text x="846" y="84" text-anchor="middle" font-size="16" font-weight="700" fill="#137333">行式载荷</text>
+  <text x="846" y="110" text-anchor="middle" font-size="13" class="mono" fill="#137333">period · mode · command · count</text>
+
+  <rect x="700" y="192" width="292" height="76" rx="12" fill="#e6f4ea"/>
+  <text x="846" y="224" text-anchor="middle" font-size="16" font-weight="700" fill="#137333">单文件 HTML 报告</text>
+  <text x="846" y="250" text-anchor="middle" font-size="13" fill="#137333">内嵌样式与脚本，可离线打开</text>
+
+  <!-- 箭头 -->
+  <path d="M330,58 L374,178" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M330,174 L374,182" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M330,290 L374,186" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M650,182 L694,90" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+  <path d="M650,182 L694,230" stroke="#9aa5b1" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+</svg>
+
+<div class="chain-title">快捷键归属优先级，自左向右降级（最便宜也最真实的先用）</div>
+<div class="chain">
+  <div class="box">
+    <div class="t">实测按键</div>
+    <div class="d"><code>.keys</code> 里真实按下的键优先</div>
+  </div>
+  <div class="link"><i></i></div>
+  <div class="box">
+    <div class="t">该模式自己的 keymap</div>
+    <div class="d">查不到才回退到键位解析</div>
+  </div>
+  <div class="link"><i></i></div>
+  <div class="box">
+    <div class="t">global-map 兜底</div>
+    <div class="d">最后才用全局键位</div>
+  </div>
+</div>
+
+<div class="foot">
+  <b>周期互斥：</b>每个快照只含该区间新增的量，不是累计截面 —— 2023 是 2023 新增的，不是 2023 年底的样子；各年相加等于 All time。
+  月份从不单独成为周期（它属于所在的年），所以不会重复计数。<br>
+  <b>不读 git：</b>报告只读 keyfreq 自己的数据文件，不再从 <code>keyfreq-file</code> 的 git 历史里取月度快照；历史能回溯多远，完全取决于归档还在不在。<br>
+  <b>保留期下限：</b>压缩的日保留期不得小于 30 天（<code>keyfreq--compact-days</code> 会拒绝），否则「近 30 天」读不到日文件。<br>
+  <b>读取口径：</b>快照 + 活日志 + 未被快照点名的 aside；已被点名的 aside 直接删除，不再重放，因此崩溃后不会翻倍。
+</div>
+
+</body>
+</html>

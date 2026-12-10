@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>keyfreq 插件发展历程</title>
+<style>
+  :root {
+    --ink: #1f2933;
+    --body: #374151;
+    --mut: #6b7280;
+    --rail: #d6d3c9;
+    --orange: #c2410c;
+    --teal: #0f766e;
+    --slate: #64748b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 40px 44px 36px;
+    width: 950px;
+    background: #f6f4ee;
+    color: var(--ink);
+    font-family: -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  code, .mono { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: .95em; }
+
+  .eyebrow { font-size: 12.5px; letter-spacing: 2.4px; color: #8a8577; }
+  h1 { margin: 10px 0 12px; font-size: 34px; font-weight: 800; letter-spacing: .5px; }
+  .lede { margin: 0 0 24px; font-size: 15px; line-height: 1.8; color: #4b5563; }
+
+  .lineage {
+    border: 1px solid #ddd9cd;
+    border-radius: 12px;
+    background: #fbfaf6;
+    padding: 16px 20px;
+    margin-bottom: 30px;
+  }
+  .lineage .lt { font-size: 13px; color: var(--mut); margin-bottom: 12px; }
+  .lineage .row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .lineage .row + .row { margin-top: 8px; }
+  .chip {
+    font-size: 13.5px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    border: 1px solid;
+    white-space: nowrap;
+  }
+  .chip.a { color: #9a3412; border-color: #f0c7a8; background: #fdf3ea; }
+  .chip.b { color: #115e59; border-color: #a7d3cd; background: #eaf5f3; }
+  .chip.c { color: #475569; border-color: #cbd5e1; background: #f1f5f9; }
+  .arrow { color: #a8a29e; font-size: 14px; }
+  .brk { flex-basis: 100%; height: 0; }
+
+  .tl { position: relative; padding-left: 36px; }
+  .tl::before {
+    content: ""; position: absolute; left: 11px; top: 10px; bottom: 10px;
+    width: 2px; background: var(--rail);
+  }
+  .phase { position: relative; margin: 26px 0 14px; }
+  .phase::before {
+    content: ""; position: absolute; left: -31px; top: 7px;
+    width: 14px; height: 14px; border-radius: 50%;
+  }
+  .phase .pt {
+    display: inline-block;
+    font-size: 15px; font-weight: 700; color: #fff;
+    padding: 6px 16px; border-radius: 8px;
+  }
+  .p1::before { background: var(--orange); }
+  .p1 .pt { background: var(--orange); }
+  .p2::before, .p3::before { background: var(--teal); }
+  .p2 .pt, .p3 .pt { background: var(--teal); }
+  .p4::before { background: var(--slate); }
+  .p4 .pt { background: var(--slate); }
+  .p5::before { background: var(--orange); }
+  .p5 .pt { background: var(--orange); }
+
+  .entry { position: relative; margin-bottom: 16px; }
+  .entry::before {
+    content: ""; position: absolute; left: -30px; top: 7px;
+    width: 10px; height: 10px; border-radius: 50%; background: var(--dot, var(--slate));
+  }
+  .entry .date { font-size: 13.5px; font-weight: 700; color: var(--dot, var(--slate)); margin-bottom: 6px; }
+  .card {
+    background: #fff;
+    border-radius: 8px;
+    border-left: 3px solid var(--dot, var(--slate));
+    padding: 12px 16px 13px;
+  }
+  .card .head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .card .title { font-size: 16.5px; font-weight: 700; }
+  .card .tag {
+    font-size: 12.5px; color: #475569;
+    background: #f1f5f9; border: 1px solid #e2e8f0;
+    border-radius: 999px; padding: 2px 10px; white-space: nowrap;
+  }
+  .card .text { margin-top: 7px; font-size: 13.5px; line-height: 1.75; color: var(--body); }
+
+  .facts {
+    margin-top: 30px;
+    background: #fbfaf6;
+    border: 1px solid #ddd9cd;
+    border-radius: 12px;
+    padding: 18px 22px;
+  }
+  .facts .ft { font-size: 16px; font-weight: 700; margin-bottom: 12px; }
+  .facts p { margin: 0 0 9px; font-size: 13.5px; line-height: 1.75; color: var(--body); }
+  .facts p:last-child { margin-bottom: 0; }
+  .facts b { color: var(--ink); }
+
+  .src { margin-top: 18px; font-size: 12px; line-height: 1.8; color: #8a8577; }
+</style>
+</head>
+<body>
+
+<div class="eyebrow">EMACS PACKAGE · HISTORY TIMELINE</div>
+<h1>keyfreq 插件发展历程</h1>
+<p class="lede">
+  keyfreq 是统计 Emacs 命令使用频率的全局 minor mode，用于按主模式查看各命令的使用次数与占比，常被用来指导键位优化。
+  它从 2006 年一个 40 行的个人脚本起步，历经四位作者接力，2013 年进入 MELPA，近年上游更新缓慢，2026 年出现现代化 fork。
+</p>
+
+<div class="lineage">
+  <div class="lt">作者接力谱系</div>
+  <div class="row">
+    <span class="chip a">Ryan Yeske · 2006 创始</span><span class="arrow">→</span>
+    <span class="chip a">M. Nazarewicz · 2007 v1.0</span><span class="arrow">→</span>
+    <span class="chip a">Xah Lee · 2008</span><span class="arrow">→</span>
+    <span class="chip b">David Capello · 2009 至今维护</span><span class="arrow">→</span>
+  </div>
+  <div class="row">
+    <span class="chip c">社区贡献者 · 2013–2023</span><span class="arrow">→</span>
+    <span class="chip a">suliveevil fork · 2026</span>
+  </div>
+</div>
+
+<div class="tl">
+
+  <div class="phase p1"><span class="pt">阶段一 · 萌芽：command-frequency 时代（2006–2008）</span></div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2006 · v0.1</div>
+    <div class="card">
+      <div class="head"><span class="title">「command-frequency」诞生</span><span class="tag">Ryan Yeske</span></div>
+      <div class="text">首个版本，作者自称只是一个约 40 行的"快速 hack"：挂命令钩子，统计每个 Emacs 命令被调用的次数。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2007 · v1.0</div>
+    <div class="card">
+      <div class="head"><span class="title">重写为完整 minor mode</span><span class="tag">Michał Nazarewicz（mina86）</span></div>
+      <div class="text">代码扩展至约 400 行：补全文档字符串、支持哈希表保存到磁盘与启动时读取、接入 Emacs customize 定制体系，成为功能完整的全局 minor mode。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2008.09 · v1.1</div>
+    <div class="card">
+      <div class="head"><span class="title">修正命令计数准确性</span><span class="tag">Xah Lee</span></div>
+      <div class="text">以 <code>real-last-command</code> 取代 <code>this-command</code>，使 <code>backward-kill-word</code>、<code>kill-line</code> 等不再被一律误记为 <code>kill-region</code>；统计钩子由 <code>post-command-hook</code> 提前到 <code>pre-command-hook</code>。</div>
+    </div>
+  </div>
+
+  <div class="phase p2"><span class="pt">阶段二 · 成型：按模式分组与更名（2009–2010）</span></div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2009.09 · v1.2</div>
+    <div class="card">
+      <div class="head"><span class="title">按 major-mode 分别统计</span><span class="tag">David Capello</span></div>
+      <div class="text">哈希表键改为 <code>(major-mode . command)</code> 组合，统计结果从此可按主模式（如 <code>emacs-lisp-mode</code>、<code>org-mode</code>）分别呈现。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2009.09 · v1.3</div>
+    <div class="card">
+      <div class="head"><span class="title">新增跨模式汇总</span><span class="tag">David Capello</span></div>
+      <div class="text">新增 <code>keyfreq-summarize-all-modes</code>，在分模式统计之外提供全局汇总视图。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2010.09 · v1.4</div>
+    <div class="card">
+      <div class="head"><span class="title">正式更名 keyfreq</span><span class="tag">David Capello</span></div>
+      <div class="text">由 command-frequency 更名为 keyfreq；引入锁文件机制，避免多个 Emacs 进程同时写坏数据文件；同时精简代码，删除大量"便利"函数。</div>
+    </div>
+  </div>
+
+  <div class="phase p3"><span class="pt">阶段三 · 社区化：迁入 GitHub、进入 MELPA（2012–2016）</span></div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2012.03</div>
+    <div class="card">
+      <div class="head"><span class="title">代码迁移至 GitHub</span><span class="tag">dacap</span></div>
+      <div class="text">仓库首个提交即 keyfreq v1.4，项目开始以 Git + GitHub 方式公开维护。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2013.04</div>
+    <div class="card">
+      <div class="head"><span class="title">进入 MELPA 包仓库</span><span class="tag">Steve Purcell 协助</span></div>
+      <div class="text">按 MELPA 规范补齐文件头/尾声声明，用户可通过 <code>package-install</code> 一键安装；同年 oleh 的 <code>keyfreq-show</code> 同时显示快捷键，gvol、xfq 修复保存问题并完成 checkdoc 清理。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2014.11 · v1.5</div>
+    <div class="card">
+      <div class="head"><span class="title">兼容 cl-lib 与 cl</span><span class="tag">David Capello</span></div>
+      <div class="text">同时支持新的 cl-lib 与旧版 cl 库，适配 Emacs 包标准化趋势。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2015.09 · v1.6 / v1.7</div>
+    <div class="card">
+      <div class="head"><span class="title">功能集中落地</span><span class="tag">w-vi、redguardtoo、dacap</span></div>
+      <div class="text">合并 w-vi 的 <code>keyfreq-reset</code>；修复 Emacs 24.5 多实例锁竞争；redguardtoo 贡献命令排除名单与 <code>keyfreq-save-now</code>；数据文件改为逐行、便于版本控制的格式；许可证升级为 GPLv3。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--teal);">
+    <div class="date">2016.04–05</div>
+    <div class="card">
+      <div class="head"><span class="title">打包修复</span><span class="tag">zimoun 等</span></div>
+      <div class="text">修复 cl-lib 环境下 <code>reduce</code> 名称冲突（issue #18），补全 <code>Package-Requires: cl-lib</code> 声明。</div>
+    </div>
+  </div>
+
+  <div class="phase p4"><span class="pt">阶段四 · 低维护：社区零星修补（2021–2023）</span></div>
+
+  <div class="entry" style="--dot: var(--slate);">
+    <div class="date">2021.06</div>
+    <div class="card">
+      <div class="head"><span class="title">支持正则排除命令</span><span class="tag">liuyinz</span></div>
+      <div class="text">新增 <code>keyfreq-excluded-regexp</code>，可用正则批量排除不想统计的命令（如光标移动类）。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--slate);">
+    <div class="date">2022.06</div>
+    <div class="card">
+      <div class="head"><span class="title">确认提示拼写修正</span><span class="tag">thornjad</span></div>
+      <div class="text">修正 <code>keyfreq-reset</code> 确认对话框中的拼写错误。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--slate);">
+    <div class="date">2023.11 · 1.8（c695516）</div>
+    <div class="card">
+      <div class="head"><span class="title">修复两处 let 语法错误</span><span class="tag">Mallchad</span></div>
+      <div class="text">修复历史遗留的 ill-formed let binding，这是上游仓库至今的最新提交，也构成 MELPA 上 1.8 版本的基础。</div>
+    </div>
+  </div>
+
+  <div class="phase p5"><span class="pt">阶段五 · 现代化 fork（2026.10 → 2026.12）</span></div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.10</div>
+    <div class="card">
+      <div class="head"><span class="title">HTML v2 多时间段统计 + 快捷键热力图</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">重写 HTML 报告：支持 all time / 近 30 天 / 近 7 天 / 当天多时间段统计与按模式查看；新增快捷键使用热力图，为频率数据补上时间维度与可视化表达。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.10.26</div>
+    <div class="card">
+      <div class="head"><span class="title">日归档落地</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">每天一个 <code>.log</code> + <code>.keys</code>，累计文件退化为可从归档重建的视图；迁移前整目录备份为 <code>keyfreq-days.backup-20261026-194020</code>。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12</div>
+    <div class="card">
+      <div class="head"><span class="title">保存改为「追加一行日志 + 压缩时写快照」</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">每次保存只往 <code>&lt;keyfreq-file&gt;.log</code> 追加一行 JSON，快照、<code>.keys</code>、<code>.chars</code> 都在压缩时物化；保存不再等锁，锁只归压缩。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12</div>
+    <div class="card">
+      <div class="head"><span class="title">归档分层到月与年</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">近 30 天保留日文件，其后折成月、再折成年；压缩先把文件 <code>rename</code> 进暂存区再整体重算，可中断、可重入、不会翻倍。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12</div>
+    <div class="card">
+      <div class="head"><span class="title">快速计数路径</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">把最热路径压成整数运算：dense counters 记调用数与字符数，按键先入 journal，查询或保存时再 flush。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12</div>
+    <div class="card">
+      <div class="head"><span class="title">周期改为互斥增量，报告不再读 git</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">每个周期只含自己区间的新增量，各年相加等于 All time；月份从不单独成为周期；报告只读 keyfreq 自己的数据文件。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12</div>
+    <div class="card">
+      <div class="head"><span class="title">报告界面补齐</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">新增 Filter 过滤框、Exclude 勾选面板、Top keys 列表、点击聚焦键帽、三环关系图与字符表。</div>
+    </div>
+  </div>
+
+  <div class="entry" style="--dot: var(--orange);">
+    <div class="date">2026.12.05–06</div>
+    <div class="card">
+      <div class="head"><span class="title">四个 TLA+ 模型 + 状态机文档 + 工程评审</span><span class="tag">suliveevil fork</span></div>
+      <div class="text">Capture / Compact / Lock / Store 四个模型校验，配套 <code>docs/state-machines.md</code> 与 <code>docs/engineering-review.md</code>。</div>
+    </div>
+  </div>
+
+</div>
+
+<div class="facts">
+  <div class="ft">三个历史特征</div>
+  <p>① <b>每棒由不同作者完成：</b>40 行 hack → 400 行 minor mode → 按模式分组 → 包仓库分发，分工接力式演进。</p>
+  <p>② <b>核心诉求 20 年未变：</b>用真实使用数据指导键位人体工学设计——"最高频的命令配最好按的键"。</p>
+  <p>③ <b>上游低活跃、功能在 fork 延续：</b>2015 年后上游仅零星修复，时间维度统计、热力图等现代化能力由社区 fork 承接。</p>
+</div>
+
+<div class="src">
+  资料来源：keyfreq.el 文件头注释与版权声明、dacap/keyfreq 提交记录（共 42 次提交）、GNU Guix emacs-keyfreq 包页面、Emacs China 讨论帖。上游仓库约 339 stars / 24 forks（截至 2026-10）。<br>
+  阶段五的日期据文件修改时间与备份目录名推断 —— 该 fork 没有 changelog；阶段一至阶段四的条目抄录自旧版时间线图。
+</div>
+
+</body>
+</html>
